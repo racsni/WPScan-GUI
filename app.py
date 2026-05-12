@@ -1248,6 +1248,152 @@ def api_exploit_pdf(job_id):
     )
 
 
+@app.route("/api/exploit/<job_id>/html", methods=["GET"])
+def api_exploit_html(job_id):
+    rec = _exploit_jobs.get(job_id)
+    if not rec:
+        return jsonify({"error": "Job not found or expired"}), 404
+    html_str = _exploit_html_report(rec["target"], rec["results"])
+    return send_file(
+        BytesIO(html_str.encode("utf-8")),
+        mimetype="text/html",
+        as_attachment=True,
+        download_name=f"exploit-report-{job_id}.html",
+    )
+
+
+def _exploit_html_report(target: str, results: list) -> str:
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    exploit_results = [r for r in results if r.get("type") == "exploit_result"]
+    confirmed  = [r for r in exploit_results if r["status"] == "CONFIRMED"]
+    potential  = [r for r in exploit_results if r["status"] == "POTENTIAL"]
+    not_expl   = [r for r in exploit_results if r["status"] == "NOT_EXPLOITABLE"]
+
+    def _esc(s):
+        return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+    SEV_COLOR = {
+        "CRITICAL": "#f85149", "HIGH": "#ff7b72",
+        "MEDIUM": "#d29922",   "LOW": "#3fb950", "INFO": "#8b949e",
+    }
+    STATUS_COLOR = {
+        "CONFIRMED": "#da3633", "POTENTIAL": "#d29922",
+        "NOT_EXPLOITABLE": "#3fb950", "ERROR": "#8b949e",
+    }
+    STATUS_LABEL = {
+        "CONFIRMED": "CONFIRMED", "POTENTIAL": "POTENTIAL",
+        "NOT_EXPLOITABLE": "NOT EXPLOITABLE", "ERROR": "ERROR",
+    }
+
+    def _card(res):
+        st     = res.get("status", "")
+        sc     = STATUS_COLOR.get(st, "#8b949e")
+        sev    = res.get("severity", "")
+        sevc   = SEV_COLOR.get(sev, "#8b949e")
+        cve    = _esc(res.get("cve", ""))
+        plugin = _esc(res.get("plugin", ""))
+        title  = _esc(res.get("title", ""))
+        ev     = _esc(res.get("evidence", ""))
+        hint   = _esc(res.get("hint", "")).replace("&#10;", "\n").replace("\n", "<br>")
+        fix    = _esc(res.get("fix", ""))
+        nvd    = f'<a href="https://nvd.nist.gov/vuln/detail/{cve}" target="_blank" style="color:#58a6ff;text-decoration:none;">{cve}</a>' if cve else ""
+        return f"""
+    <div class="card" style="border-left:4px solid {sc};">
+      <div class="card-header">
+        <span class="status-badge" style="background:{sc};">{STATUS_LABEL.get(st, st)}</span>
+        <span class="title">{title}</span>
+        <div class="badges">
+          {f'<span class="badge-cve">{nvd}</span>' if cve else ''}
+          {f'<span class="badge-plugin">{plugin}</span>' if plugin else ''}
+          {f'<span class="badge-sev" style="color:{sevc};border-color:{sevc};">{sev}</span>' if sev else ''}
+        </div>
+      </div>
+      {f'<div class="evidence"><pre>{ev}</pre></div>' if ev else ''}
+      {f'<div class="hint"><span class="label">Request:</span><br><code>{hint}</code></div>' if hint else ''}
+      {f'<div class="fix"><span class="label">Fix:</span> {fix}</div>' if fix else ''}
+    </div>"""
+
+    def _group(heading, icon, color, group):
+        if not group:
+            return ""
+        cards = "\n".join(_card(r) for r in group)
+        return f"""
+  <section>
+    <h2 style="color:{color};">{icon} {_esc(heading)} <span class="count">({len(group)})</span></h2>
+    {cards}
+  </section>"""
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Exploit Report — {_esc(target)}</title>
+<style>
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  body {{ background:#0d1117; color:#c9d1d9; font-family:'Segoe UI',system-ui,sans-serif; margin:0; padding:24px; }}
+  h1 {{ color:#58a6ff; font-size:1.6rem; margin-bottom:4px; }}
+  .meta {{ color:#8b949e; font-size:.85rem; margin-bottom:24px; }}
+  .meta b {{ color:#c9d1d9; }}
+  hr {{ border:none; border-top:1px solid #30363d; margin:20px 0; }}
+  .summary-bar {{ display:flex; gap:12px; flex-wrap:wrap; margin-bottom:28px; }}
+  .sb-item {{ background:#161b22; border:1px solid #30363d; border-radius:8px; padding:14px 20px; text-align:center; min-width:110px; flex:1; }}
+  .sb-item .num {{ font-size:2rem; font-weight:700; }}
+  .sb-item .lbl {{ font-size:.75rem; color:#8b949e; margin-top:4px; }}
+  .sb-item.confirmed .num {{ color:#f85149; }}
+  .sb-item.potential  .num {{ color:#d29922; }}
+  .sb-item.clean      .num {{ color:#3fb950; }}
+  .sb-item.total      .num {{ color:#58a6ff; }}
+  section {{ margin-bottom:32px; }}
+  h2 {{ font-size:1.05rem; margin:0 0 12px; }}
+  h2 .count {{ color:#8b949e; font-weight:400; font-size:.9em; }}
+  .card {{ background:#161b22; border:1px solid #30363d; border-radius:8px; margin-bottom:12px; overflow:hidden; }}
+  .card-header {{ padding:12px 16px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; background:#1c2128; }}
+  .status-badge {{ font-size:.7rem; font-weight:700; padding:3px 8px; border-radius:20px; color:#fff; letter-spacing:.04em; }}
+  .title {{ font-weight:600; color:#e6edf3; flex:1; min-width:140px; }}
+  .badges {{ display:flex; gap:6px; flex-wrap:wrap; margin-left:auto; }}
+  .badge-cve {{ font-size:.75rem; background:#0d419d22; border:1px solid #1f6feb; color:#58a6ff; padding:2px 8px; border-radius:4px; }}
+  .badge-plugin {{ font-size:.75rem; background:#21262d; color:#8b949e; padding:2px 8px; border-radius:4px; border:1px solid #30363d; }}
+  .badge-sev {{ font-size:.75rem; background:transparent; padding:2px 8px; border-radius:4px; border:1px solid; font-weight:600; }}
+  .evidence {{ padding:10px 16px; }}
+  .evidence pre {{ background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:10px; font-size:.78rem; overflow-x:auto; white-space:pre-wrap; word-break:break-all; margin:0; color:#c9d1d9; }}
+  .hint {{ padding:6px 16px 4px; font-size:.8rem; }}
+  .fix  {{ padding:4px 16px 12px; font-size:.8rem; color:#8b949e; }}
+  .label {{ color:#8b949e; font-size:.75rem; text-transform:uppercase; letter-spacing:.05em; }}
+  code {{ background:#0d1117; border-radius:4px; padding:4px 6px; font-size:.78rem; color:#c9d1d9; word-break:break-all; }}
+  footer {{ margin-top:40px; border-top:1px solid #21262d; padding-top:12px; color:#8b949e; font-size:.8rem; }}
+  @media print {{ body {{ background:#fff; color:#000; }} .card {{ border-color:#ccc; }} }}
+</style>
+</head>
+<body>
+<h1>WPScan GUI — Exploit Engine Report</h1>
+<p class="meta">
+  <b>Target:</b> {_esc(target)} &nbsp;|&nbsp;
+  <b>Generated:</b> {now} &nbsp;|&nbsp;
+  <b>Author:</b> Mocsári Richárd · MRX
+</p>
+<hr>
+
+<div class="summary-bar">
+  <div class="sb-item confirmed"><div class="num">{len(confirmed)}</div><div class="lbl">Confirmed</div></div>
+  <div class="sb-item potential"><div class="num">{len(potential)}</div><div class="lbl">Potential</div></div>
+  <div class="sb-item clean"><div class="num">{len(not_expl)}</div><div class="lbl">Not Exploitable</div></div>
+  <div class="sb-item total"><div class="num">{len(exploit_results)}</div><div class="lbl">Total Tested</div></div>
+</div>
+
+{_group("Confirmed Exploitable", "✗", "#f85149", confirmed)}
+{_group("Potential / Partial", "⚠", "#d29922", potential)}
+{_group("Not Exploitable", "✓", "#3fb950", not_expl)}
+
+<footer>
+  Generated by <b>WPScan GUI</b> · For authorized penetration testing only ·
+  CVE links: <a href="https://nvd.nist.gov/" style="color:#58a6ff;">NVD / NIST</a>
+</footer>
+</body>
+</html>"""
+    return html
+
+
 def _exploit_pdf_report(target: str, results: list) -> bytes:
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4,

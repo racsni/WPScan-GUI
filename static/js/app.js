@@ -701,6 +701,7 @@ socket.on("exploit_status", ({ id, status }) => {
     $("exploitRunBtn").disabled = false;
     show("exploitStopBtn", false);
     show("exploitPdfBtn", true);
+    show("exploitHtmlBtn", true);
     if (status === "done") toast("Exploit Engine complete", "success");
   }
 });
@@ -715,6 +716,7 @@ function runExploitEngine() {
   $("exploitResults").innerHTML  = "";
   show("exploitSummaryBar", false);
   show("exploitPdfBtn", false);
+  show("exploitHtmlBtn", false);
   $("exploitRunBtn").disabled = true;
   show("exploitStopBtn", true);
 
@@ -737,7 +739,8 @@ function runExploitEngine() {
       return;
     }
     _activeExploitId = data.id;
-    $("exploitPdfBtn").dataset.jobId = data.id;
+    $("exploitPdfBtn").dataset.jobId  = data.id;
+    $("exploitHtmlBtn").dataset.jobId = data.id;
   })
   .catch(e => {
     toast(e.message, "danger");
@@ -761,6 +764,11 @@ function clearExploitOutput() {
 function downloadExploitPdf() {
   const jid = $("exploitPdfBtn")?.dataset.jobId || _activeExploitId;
   if (jid) window.location.href = `/api/exploit/${jid}/pdf`;
+}
+
+function downloadExploitHtml() {
+  const jid = $("exploitHtmlBtn")?.dataset.jobId || _activeExploitId;
+  if (jid) window.location.href = `/api/exploit/${jid}/html`;
 }
 
 function _updateExploitSummary(data) {

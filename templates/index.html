@@ -338,6 +338,16 @@
               <span><i class="bi bi-dot"></i>PHP Everywhere RCE (CVE-2022-24663)</span>
               <span><i class="bi bi-dot"></i>WooCommerce Payments bypass (CVE-2023-28121)</span>
               <span><i class="bi bi-dot"></i>GiveWP SQLi (CVE-2021-20746)</span>
+              <span><i class="bi bi-dot"></i>BackupBuddy file read (CVE-2022-31474)</span>
+              <span><i class="bi bi-dot"></i>Kaswara file upload (CVE-2021-24284)</span>
+              <span><i class="bi bi-dot"></i>Forminator file upload (CVE-2024-28890)</span>
+              <span><i class="bi bi-dot"></i>ProfilePress priv esc (CVE-2021-34621)</span>
+              <span><i class="bi bi-dot"></i>Houzez priv esc (CVE-2023-26009)</span>
+              <span><i class="bi bi-dot"></i>Ninja Forms access control (CVE-2022-34486)</span>
+              <span><i class="bi bi-dot"></i>WP All Import RCE (CVE-2023-2291)</span>
+              <span><i class="bi bi-dot"></i>Contact Form 7 upload (CVE-2020-35489)</span>
+              <span><i class="bi bi-dot"></i>Elementor Pro RCE (CVE-2022-1329)</span>
+              <span><i class="bi bi-dot"></i>WP Statistics SQLi (CVE-2022-25148)</span>
               <span><i class="bi bi-dot"></i>Default credentials (8 pairs)</span>
               <span><i class="bi bi-dot"></i>Open user registration</span>
               <span><i class="bi bi-dot"></i>Unauthenticated REST API</span>
@@ -513,7 +523,10 @@
         <div class="d-flex gap-2 align-items-center">
           <span id="exploitStatusBadge" class="badge badge-status idle">● Idle</span>
           <button class="btn btn-xs btn-outline-primary d-none" id="exploitPdfBtn" onclick="downloadExploitPdf()">
-            <i class="bi bi-filetype-pdf me-1"></i>Report PDF
+            <i class="bi bi-filetype-pdf me-1"></i>PDF
+          </button>
+          <button class="btn btn-xs btn-outline-info d-none" id="exploitHtmlBtn" onclick="downloadExploitHtml()">
+            <i class="bi bi-filetype-html me-1"></i>HTML
           </button>
           <button class="btn btn-xs btn-outline-secondary" onclick="clearExploitOutput()" title="Clear">
             <i class="bi bi-trash"></i>
