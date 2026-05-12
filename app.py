@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, jsonify, send_file
 from flask_socketio import SocketIO
 import wp_tools
+import exploit_engine
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import cm
@@ -871,7 +872,8 @@ def _pdf_report(rec: dict) -> bytes:
 
 # ── WP Extra Tools ─────────────────────────────────────────────────────────────
 
-_wp_jobs = {}   # job_id -> {stop_event, status}
+_wp_jobs      = {}   # job_id -> {stop_event, status, target, results}
+_exploit_jobs = {}   # job_id -> {stop_event, target, results}
 
 
 def _wp_emit(job_id):
@@ -1172,6 +1174,198 @@ def _wp_pdf_report(target: str, results: list) -> bytes:
                         f'  • {f["path"]}  [{f["status"]}]  →  {f.get("url", "")}', code_s))
 
         story.append(Spacer(1, .15*cm))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+@app.route("/api/exploit/run", methods=["POST"])
+def api_exploit_run():
+    data      = request.get_json(force=True) or {}
+    target    = (data.get("target") or "").strip()
+    scan_id   = (data.get("scan_id") or "").strip()
+    opts      = data.get("opts") or {}
+
+    if not target:
+        return jsonify({"error": "Target required"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+
+    # Load WPScan JSON if scan_id given
+    wpscan_json = None
+    if scan_id and scan_id in _scans:
+        wpscan_json = _scans[scan_id].get("json_data")
+
+    job_id = uuid.uuid4().hex[:8]
+    _exploit_jobs[job_id] = {
+        "stop_event": threading.Event(),
+        "target":     target,
+        "results":    [],
+    }
+
+    def _emit(kind, payload):
+        if kind == "line":
+            socketio.emit("exploit_line", {"id": job_id, "line": payload})
+        elif kind == "result":
+            socketio.emit("exploit_result", {"id": job_id, **payload})
+            _exploit_jobs[job_id]["results"].append(payload)
+
+    def _run():
+        try:
+            exploit_engine.run_exploit_engine(target, wpscan_json,
+                                              _exploit_jobs[job_id]["stop_event"],
+                                              _emit, opts)
+            status = "stopped" if _exploit_jobs[job_id]["stop_event"].is_set() else "done"
+        except Exception as exc:
+            _emit("line", f"[!] Engine error: {exc}")
+            status = "error"
+        socketio.emit("exploit_status", {"id": job_id, "status": status})
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"id": job_id, "target": target})
+
+
+@app.route("/api/exploit/<job_id>/stop", methods=["POST"])
+def api_exploit_stop(job_id):
+    rec = _exploit_jobs.get(job_id)
+    if not rec:
+        return jsonify({"error": "Not found"}), 404
+    rec["stop_event"].set()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/exploit/<job_id>/pdf", methods=["GET"])
+def api_exploit_pdf(job_id):
+    rec = _exploit_jobs.get(job_id)
+    if not rec:
+        return jsonify({"error": "Job not found or expired"}), 404
+    pdf_bytes = _exploit_pdf_report(rec["target"], rec["results"])
+    return send_file(
+        BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"exploit-report-{job_id}.pdf",
+    )
+
+
+def _exploit_pdf_report(target: str, results: list) -> bytes:
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4,
+                            rightMargin=2*cm, leftMargin=2*cm,
+                            topMargin=2*cm, bottomMargin=2*cm)
+    ST   = getSampleStyleSheet()
+    CARD = colors.HexColor("#161b22")
+    HDR  = colors.HexColor("#21262d")
+    BORD = colors.HexColor("#30363d")
+    ACC  = colors.HexColor("#58a6ff")
+    ACC2 = colors.HexColor("#79c0ff")
+    RED  = colors.HexColor("#da3633")
+    YEL  = colors.HexColor("#d29922")
+    GRN  = colors.HexColor("#3fb950")
+    TXT  = colors.HexColor("#c9d1d9")
+    MUT  = colors.HexColor("#8b949e")
+
+    def ps(name, **kw):
+        return ParagraphStyle(name, parent=kw.pop("parent", ST["Normal"]), **kw)
+
+    title_s  = ps("T",   textColor=ACC,  fontSize=18, spaceAfter=2, fontName="Helvetica-Bold")
+    by_s     = ps("BY",  textColor=MUT,  fontSize=8,  spaceAfter=8)
+    h2_s     = ps("H2",  textColor=ACC2, fontSize=11, spaceAfter=4, spaceBefore=12, fontName="Helvetica-Bold")
+    meta_s   = ps("M",   textColor=MUT,  fontSize=8,  spaceAfter=8)
+    body_s   = ps("B",   textColor=TXT,  fontSize=9,  spaceAfter=3)
+    ok_s     = ps("OK",  textColor=GRN,  fontSize=9,  spaceAfter=3)
+    fail_s   = ps("FL",  textColor=RED,  fontSize=9,  spaceAfter=3, leftIndent=8)
+    pot_s    = ps("PT",  textColor=YEL,  fontSize=9,  spaceAfter=3, leftIndent=8)
+    code_s   = ps("C",   textColor=TXT,  fontSize=7,  fontName="Courier", spaceAfter=2, leftIndent=8)
+    evid_s   = ps("EV",  textColor=MUT,  fontSize=7,  fontName="Courier", spaceAfter=4, leftIndent=12)
+
+    def tbl_style(extra=None):
+        base = [
+            ("BACKGROUND",     (0, 0), (-1, 0), HDR),
+            ("TEXTCOLOR",      (0, 0), (-1, 0), MUT),
+            ("FONTSIZE",       (0, 0), (-1, 0), 7),
+            ("FONTNAME",       (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID",           (0, 0), (-1, -1), 0.4, BORD),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [CARD, colors.HexColor("#1c2128")]),
+            ("TEXTCOLOR",      (0, 1), (-1, -1), TXT),
+            ("FONTSIZE",       (0, 1), (-1, -1), 8),
+            ("TOPPADDING",     (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING",  (0, 0), (-1, -1), 5),
+            ("LEFTPADDING",    (0, 0), (-1, -1), 6),
+        ]
+        if extra:
+            base += extra
+        return TableStyle(base)
+
+    _SEV_COL = {"CRITICAL": "#f85149", "HIGH": "#ff7b72",
+                "MEDIUM": "#d29922",   "LOW": "#3fb950", "INFO": "#8b949e"}
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    exploit_results = [r for r in results if r.get("type") == "exploit_result"]
+    summary_rec     = next((r for r in results if r.get("type") == "exploit_summary"), {})
+
+    confirmed  = [r for r in exploit_results if r["status"] == "CONFIRMED"]
+    potential  = [r for r in exploit_results if r["status"] == "POTENTIAL"]
+    not_expl   = [r for r in exploit_results if r["status"] == "NOT_EXPLOITABLE"]
+
+    story = []
+    story.append(Paragraph("WPScan GUI — Exploit Engine Report", title_s))
+    story.append(Paragraph("Készítette <b>Mocsári Richárd</b>  ·  Made by MRX", by_s))
+    story.append(Paragraph(
+        f"Target: <b>{target}</b>  |  Generated: <b>{now}</b>", meta_s))
+    story.append(HRFlowable(width="100%", thickness=0.5,
+                            color=BORD, spaceAfter=10))
+
+    # Summary table
+    story.append(Paragraph("Executive Summary", h2_s))
+    rc = "#da3633" if confirmed else "#3fb950"
+    stat_data = [
+        ["Confirmed", "Potential", "Not Exploitable", "Total"],
+        [
+            Paragraph(f'<font color="{rc}"><b>{len(confirmed)}</b></font>', body_s),
+            Paragraph(f'<font color="#d29922"><b>{len(potential)}</b></font>', body_s),
+            Paragraph(f"<b>{len(not_expl)}</b>", body_s),
+            Paragraph(f"<b>{len(exploit_results)}</b>", body_s),
+        ],
+    ]
+    st = Table(stat_data, colWidths=[4.25*cm]*4)
+    st.setStyle(tbl_style([
+        ("FONTSIZE",      (0, 1), (-1, -1), 16),
+        ("ALIGN",         (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN",        (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING",    (0, 1), (-1, -1), 10),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 10),
+    ]))
+    story.append(st)
+    story.append(Spacer(1, .4*cm))
+
+    def _render_group(title, group, st_obj, icon=""):
+        if not group:
+            return
+        story.append(Paragraph(f"{icon} {title} ({len(group)})", h2_s))
+        for res in group:
+            sev  = res.get("severity", "")
+            sc   = _SEV_COL.get(sev, "#8b949e")
+            cve  = f"  [{res['cve']}]" if res.get("cve") else ""
+            plug = f"  ({res['plugin']})" if res.get("plugin") else ""
+            story.append(Paragraph(
+                f'<font color="{sc}">■</font>  <b>{res["title"]}</b>{cve}{plug}',
+                st_obj))
+            if res.get("evidence"):
+                safe = (res["evidence"]
+                        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+                for ln in safe.splitlines()[:6]:
+                    story.append(Paragraph(ln[:120], evid_s))
+            if res.get("hint"):
+                story.append(Paragraph(
+                    f'Request: {res["hint"].replace(chr(10), "  |  ")}', code_s))
+            if res.get("fix"):
+                story.append(Paragraph(f'Fix: {res["fix"]}', code_s))
+            story.append(Spacer(1, .15*cm))
+
+    _render_group("Confirmed Exploitable", confirmed, fail_s, "✗")
+    _render_group("Potential / Partial",   potential, pot_s,  "⚠")
+    _render_group("Not Exploitable",       not_expl,  ok_s,   "✓")
 
     doc.build(story)
     return buf.getvalue()

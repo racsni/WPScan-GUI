@@ -311,6 +311,7 @@ function loadHistory() {
 }
 
 function renderHistory(items) {
+  _populateExploitScanSel(items);
   const el = $("historyList");
   if (!items.length) { el.innerHTML = '<div class="history-empty">No scans yet</div>'; return; }
 
@@ -663,6 +664,181 @@ function togglePwd() {
   const inp = $("apiToken"), ico = $("eyeIcon");
   if (inp.type === "password") { inp.type = "text";     ico.className = "bi bi-eye-slash"; }
   else                         { inp.type = "password"; ico.className = "bi bi-eye"; }
+}
+
+// ── Exploit Engine ───────────────────────────────────────────────────────────
+let _activeExploitId = null;
+
+socket.on("exploit_line", ({ id, line }) => {
+  if (id !== _activeExploitId) return;
+  const term = $("exploitTerminal");
+  if (!term) return;
+  const sp = document.createElement("span");
+  sp.className = "tl" + _lineClass(line);
+  sp.textContent = line;
+  term.appendChild(sp);
+  term.scrollTop = term.scrollHeight;
+});
+
+socket.on("exploit_result", (payload) => {
+  if (payload.id !== _activeExploitId) return;
+  if (payload.type === "exploit_summary") {
+    _updateExploitSummary(payload);
+  } else {
+    appendExploitResult(payload);
+  }
+});
+
+socket.on("exploit_status", ({ id, status }) => {
+  if (id !== _activeExploitId) return;
+  const badge = $("exploitStatusBadge");
+  if (badge) {
+    const lbl = { running:"● Running", done:"● Done", error:"● Error", stopped:"● Stopped" };
+    badge.className = `badge badge-status ${status}`;
+    badge.textContent = lbl[status] || status;
+  }
+  if (status === "done" || status === "error" || status === "stopped") {
+    $("exploitRunBtn").disabled = false;
+    show("exploitStopBtn", false);
+    show("exploitPdfBtn", true);
+    if (status === "done") toast("Exploit Engine complete", "success");
+  }
+});
+
+function runExploitEngine() {
+  const target  = $("exploitTarget").value.trim();
+  const scan_id = $("exploitScanSel")?.value || "";
+  if (!target) { toast("Enter target URL", "danger"); $("exploitTarget").focus(); return; }
+
+  show("exploitCard", true);
+  $("exploitTerminal").innerHTML = "";
+  $("exploitResults").innerHTML  = "";
+  show("exploitSummaryBar", false);
+  show("exploitPdfBtn", false);
+  $("exploitRunBtn").disabled = true;
+  show("exploitStopBtn", true);
+
+  const badge = $("exploitStatusBadge");
+  if (badge) { badge.className = "badge badge-status running"; badge.textContent = "● Running"; }
+
+  const opts = { proxy: ($("optProxy")?.value || "").trim() || null };
+
+  fetch("/api/exploit/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, scan_id, opts }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) {
+      toast(data.error, "danger");
+      $("exploitRunBtn").disabled = false;
+      show("exploitStopBtn", false);
+      return;
+    }
+    _activeExploitId = data.id;
+    $("exploitPdfBtn").dataset.jobId = data.id;
+  })
+  .catch(e => {
+    toast(e.message, "danger");
+    $("exploitRunBtn").disabled = false;
+    show("exploitStopBtn", false);
+  });
+}
+
+function stopExploit() {
+  if (!_activeExploitId) return;
+  fetch(`/api/exploit/${_activeExploitId}/stop`, { method: "POST" })
+    .then(() => toast("Stop signal sent", "warning"));
+}
+
+function clearExploitOutput() {
+  $("exploitTerminal").innerHTML = "";
+  $("exploitResults").innerHTML  = "";
+  show("exploitSummaryBar", false);
+}
+
+function downloadExploitPdf() {
+  const jid = $("exploitPdfBtn")?.dataset.jobId || _activeExploitId;
+  if (jid) window.location.href = `/api/exploit/${jid}/pdf`;
+}
+
+function _updateExploitSummary(data) {
+  show("exploitSummaryBar", true);
+  $("esbConfirmed").textContent = data.confirmed  || 0;
+  $("esbPotential").textContent = data.potential  || 0;
+  $("esbClean").textContent     = data.not_exploitable || 0;
+  $("esbTotal").textContent     = data.total      || 0;
+}
+
+function appendExploitResult(data) {
+  if (data.type !== "exploit_result") return;
+  const el = $("exploitResults");
+  if (!el) return;
+
+  const status  = data.status || "UNKNOWN";
+  const sev     = (data.severity || "").toLowerCase();
+  const cve     = data.cve ? `<span class="exploit-cve">${data.cve}</span>` : "";
+  const plug    = data.plugin ? `<span class="exploit-plugin">${data.plugin}</span>` : "";
+
+  const statusClass = {
+    CONFIRMED:      "exploit-confirmed",
+    POTENTIAL:      "exploit-potential",
+    NOT_EXPLOITABLE:"exploit-clean",
+    ERROR:          "exploit-error",
+  }[status] || "";
+
+  const statusIcon = {
+    CONFIRMED:       "✗",
+    POTENTIAL:       "⚠",
+    NOT_EXPLOITABLE: "✓",
+    ERROR:           "!",
+  }[status] || "?";
+
+  const evidHtml = data.evidence
+    ? `<div class="exploit-evidence"><pre>${_esc(data.evidence)}</pre></div>`
+    : "";
+  const hintHtml = data.hint
+    ? `<div class="exploit-hint"><i class="bi bi-terminal me-1"></i><code>${_esc(data.hint)}</code></div>`
+    : "";
+  const fixHtml = data.fix
+    ? `<div class="exploit-fix"><i class="bi bi-wrench me-1"></i>${_esc(data.fix)}</div>`
+    : "";
+
+  const card = document.createElement("div");
+  card.className = `exploit-card ${statusClass}`;
+  card.innerHTML = `
+    <div class="exploit-card-header">
+      <span class="exploit-status-icon">${statusIcon}</span>
+      <span class="exploit-title">${_esc(data.title)}</span>
+      <div class="exploit-badges">
+        ${cve}${plug}
+        <span class="exploit-sev sev-${sev}">${data.severity || ""}</span>
+        <span class="exploit-status-lbl">${status}</span>
+      </div>
+    </div>
+    ${evidHtml}${hintHtml}${fixHtml}`;
+  el.appendChild(card);
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function _esc(str) {
+  return String(str)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function _populateExploitScanSel(items) {
+  const sel = $("exploitScanSel");
+  if (!sel) return;
+  const done = items.filter(i => i.reports_ready);
+  while (sel.options.length > 1) sel.remove(1);
+  done.forEach(item => {
+    const opt = document.createElement("option");
+    opt.value       = item.id;
+    opt.textContent = `${item.target.replace(/^https?:\/\//, "")} [${item.mode_label}] ${(item.started_at || "").slice(11, 19)}`;
+    sel.appendChild(opt);
+  });
 }
 
 // ── WP Tools ─────────────────────────────────────────────────────────────────

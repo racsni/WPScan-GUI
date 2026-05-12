@@ -63,6 +63,7 @@
       <li class="nav-item"><button class="left-tab" data-tab="bf"><i class="bi bi-key me-1"></i>Brute</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="sched"><i class="bi bi-clock me-1"></i>Schedule</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="wp"><i class="bi bi-shield-check me-1"></i>WP Tools</button></li>
+      <li class="nav-item"><button class="left-tab" data-tab="exploit"><i class="bi bi-bug me-1"></i>Exploit</button></li>
     </ul>
 
     <!-- ── Tab: Scan ── -->
@@ -291,6 +292,61 @@
       </div>
     </div>
 
+    <!-- ── Tab: Exploit Engine ── -->
+    <div id="tab-exploit" class="tab-pane">
+      <div class="panel-card exploit-warning-card">
+        <div class="panel-body py-2 px-3">
+          <i class="bi bi-shield-exclamation me-1 text-warning"></i>
+          <span class="small text-warning fw-semibold">Authorized penetration testing only.</span>
+          <span class="small text-muted ms-1">Never use on systems without written permission.</span>
+        </div>
+      </div>
+      <div class="panel-card mt-2">
+        <div class="panel-header"><i class="bi bi-bug me-2"></i>Exploit Engine</div>
+        <div class="panel-body">
+          <div class="mb-2">
+            <label class="form-label">Target URL</label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-globe2"></i></span>
+              <input id="exploitTarget" type="text" class="form-control fc-dark"
+                     placeholder="https://example.com" autocomplete="off">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Load plugins from scan <span class="text-muted">(optional — improves targeting)</span></label>
+            <select id="exploitScanSel" class="form-select fc-dark">
+              <option value="">— Generic mode (test all) —</option>
+            </select>
+          </div>
+          <div class="exploit-info-box mb-3">
+            <div class="exploit-info-title"><i class="bi bi-list-check me-1"></i>Exploit checks</div>
+            <div class="exploit-info-grid">
+              <span><i class="bi bi-dot"></i>WP File Manager RCE (CVE-2020-25213)</span>
+              <span><i class="bi bi-dot"></i>Duplicator file read (CVE-2020-11738)</span>
+              <span><i class="bi bi-dot"></i>BookingPress SQLi (CVE-2022-0739)</span>
+              <span><i class="bi bi-dot"></i>Essential Addons priv esc (CVE-2023-32243)</span>
+              <span><i class="bi bi-dot"></i>ThemeGrill auth bypass (CVE-2020-8772)</span>
+              <span><i class="bi bi-dot"></i>WP GDPR options update (CVE-2018-19207)</span>
+              <span><i class="bi bi-dot"></i>Loginizer SQLi (CVE-2020-27615)</span>
+              <span><i class="bi bi-dot"></i>Default credentials (8 pairs)</span>
+              <span><i class="bi bi-dot"></i>Open user registration</span>
+              <span><i class="bi bi-dot"></i>Unauthenticated REST API</span>
+              <span><i class="bi bi-dot"></i>XML-RPC multicall brute force</span>
+              <span><i class="bi bi-dot"></i>wp-cron.php public access</span>
+            </div>
+          </div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-exploit flex-fill" id="exploitRunBtn" onclick="runExploitEngine()">
+              <i class="bi bi-play-fill me-1"></i> Run Exploit Engine
+            </button>
+            <button class="btn btn-outline-danger d-none" id="exploitStopBtn" onclick="stopExploit()">
+              <i class="bi bi-stop-fill"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- ── Tab: WP Tools ── -->
     <div id="tab-wp" class="tab-pane">
       <div class="panel-card">
@@ -438,6 +494,30 @@
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- Exploit Engine output -->
+    <div id="exploitCard" class="panel-card mt-2 d-none">
+      <div class="panel-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-bug me-2"></i>Exploit Engine Output</span>
+        <div class="d-flex gap-2 align-items-center">
+          <span id="exploitStatusBadge" class="badge badge-status idle">● Idle</span>
+          <button class="btn btn-xs btn-outline-primary d-none" id="exploitPdfBtn" onclick="downloadExploitPdf()">
+            <i class="bi bi-filetype-pdf me-1"></i>Report PDF
+          </button>
+          <button class="btn btn-xs btn-outline-secondary" onclick="clearExploitOutput()" title="Clear">
+            <i class="bi bi-trash"></i>
+          </button>
+        </div>
+      </div>
+      <div id="exploitSummaryBar" class="exploit-summary-bar d-none">
+        <div class="esb-item confirmed"><span id="esbConfirmed">0</span><span>Confirmed</span></div>
+        <div class="esb-item potential"><span id="esbPotential">0</span><span>Potential</span></div>
+        <div class="esb-item clean"><span id="esbClean">0</span><span>Not Exploitable</span></div>
+        <div class="esb-item total"><span id="esbTotal">0</span><span>Total</span></div>
+      </div>
+      <div id="exploitTerminal" class="wp-terminal"></div>
+      <div id="exploitResults" class="exploit-results"></div>
     </div>
 
     <!-- WP Tools output -->
