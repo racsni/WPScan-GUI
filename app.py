@@ -1,5 +1,6 @@
 from flask import Flask, render_template, request, jsonify, send_file
 from flask_socketio import SocketIO
+import wp_tools
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import cm
@@ -864,6 +865,119 @@ def _pdf_report(rec: dict) -> bytes:
 
     doc.build(story)
     return buf.getvalue()
+
+
+# ── WP Extra Tools ─────────────────────────────────────────────────────────────
+
+_wp_jobs = {}   # job_id -> {stop_event, status}
+
+
+def _wp_emit(job_id):
+    """Return an emit helper bound to this job's socket events."""
+    def _emit(kind, payload):
+        if kind == "line":
+            socketio.emit("wp_line", {"id": job_id, "line": payload})
+        elif kind == "result":
+            socketio.emit("wp_result", {"id": job_id, **payload})
+    return _emit
+
+
+def _wp_run_tool(job_id, tool_key, target, opts, emit_done=True):
+    rec   = _wp_jobs[job_id]
+    emit  = _wp_emit(job_id)
+    fn    = wp_tools.TOOLS[tool_key]
+    label = wp_tools.TOOL_LABELS[tool_key]
+
+    socketio.emit("wp_status", {"id": job_id, "tool": tool_key,
+                                "label": label, "status": "running"})
+    emit("line", f"\n{'─'*60}")
+    emit("line", f"[*] {label}")
+    emit("line", f"{'─'*60}")
+
+    try:
+        fn(target, rec["stop_event"], emit, opts)
+    except Exception as exc:
+        emit("line", f"[!] Error in {label}: {exc}")
+
+    if emit_done and not rec["stop_event"].is_set():
+        socketio.emit("wp_status", {"id": job_id, "tool": tool_key,
+                                    "label": label, "status": "done"})
+
+
+def _wp_run_all(job_id, tools, target, opts):
+    rec = _wp_jobs[job_id]
+    for tool_key in tools:
+        if rec["stop_event"].is_set():
+            break
+        _wp_run_tool(job_id, tool_key, target, opts, emit_done=False)
+
+    final = "stopped" if rec["stop_event"].is_set() else "done"
+    socketio.emit("wp_status", {"id": job_id, "tool": "all",
+                                "label": "All tools", "status": final})
+    socketio.emit("wp_line", {"id": job_id, "line": "\n[✓] WP Tools scan complete"})
+
+
+@app.route("/api/wp/run", methods=["POST"])
+def wp_run():
+    data      = request.get_json(force=True) or {}
+    target    = (data.get("target") or "").strip()
+    tools     = data.get("tools") or list(wp_tools.TOOLS.keys())
+    opts      = data.get("opts") or {}
+
+    if not target:
+        return jsonify({"error": "Target required"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+
+    invalid = [t for t in tools if t not in wp_tools.TOOLS]
+    if invalid:
+        return jsonify({"error": f"Unknown tool(s): {invalid}"}), 400
+
+    job_id = uuid.uuid4().hex[:8]
+    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running"}
+
+    threading.Thread(
+        target=_wp_run_all,
+        args=(job_id, tools, target, opts),
+        daemon=True,
+    ).start()
+
+    return jsonify({"id": job_id, "target": target, "tools": tools})
+
+
+@app.route("/api/wp/run/<tool_key>", methods=["POST"])
+def wp_run_one(tool_key):
+    if tool_key not in wp_tools.TOOLS:
+        return jsonify({"error": "Unknown tool"}), 404
+
+    data   = request.get_json(force=True) or {}
+    target = (data.get("target") or "").strip()
+    opts   = data.get("opts") or {}
+
+    if not target:
+        return jsonify({"error": "Target required"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+
+    job_id = uuid.uuid4().hex[:8]
+    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running"}
+
+    threading.Thread(
+        target=_wp_run_tool,
+        args=(job_id, tool_key, target, opts),
+        daemon=True,
+    ).start()
+
+    return jsonify({"id": job_id, "target": target, "tool": tool_key})
+
+
+@app.route("/api/wp/stop/<job_id>", methods=["POST"])
+def wp_stop(job_id):
+    rec = _wp_jobs.get(job_id)
+    if not rec:
+        return jsonify({"error": "Not found"}), 404
+    rec["stop_event"].set()
+    return jsonify({"ok": True})
 
 
 def _free_port(start: int = 5100) -> int:

@@ -630,6 +630,215 @@ function togglePwd() {
   else                         { inp.type = "password"; ico.className = "bi bi-eye"; }
 }
 
+// ── WP Tools ─────────────────────────────────────────────────────────────────
+let _activeWpJobId = null;
+
+socket.on("wp_line", ({ id, line }) => {
+  if (id !== _activeWpJobId) return;
+  const term = $("wpTerminal");
+  if (!term) return;
+  const sp = document.createElement("span");
+  sp.className = "tl" + _lineClass(line);
+  sp.textContent = line;
+  term.appendChild(sp);
+  term.scrollTop = term.scrollHeight;
+});
+
+socket.on("wp_result", (payload) => {
+  if (payload.id !== _activeWpJobId) return;
+  appendWpResult(payload);
+});
+
+socket.on("wp_status", ({ id, status, msg }) => {
+  if (id !== _activeWpJobId) return;
+  const badge = $("wpStatusBadge");
+  if (badge) {
+    const lbl = { running:"● Running", done:"● Done", error:"● Error", stopped:"● Stopped" };
+    badge.className = `badge badge-status ${status}`;
+    badge.textContent = lbl[status] || status;
+  }
+  if (status === "done" || status === "error" || status === "stopped") {
+    show("wpStopBtn", false);
+    $("wpRunAllBtn").disabled = false;
+    document.querySelectorAll(".wp-tool-btn").forEach(b => b.disabled = false);
+    if (status === "done") toast("WP Tools complete", "success");
+    else if (msg)          toast(msg, status === "error" ? "danger" : "warning");
+  }
+});
+
+function _wpSetRunning(running) {
+  show("wpStopBtn", running);
+  $("wpRunAllBtn").disabled = running;
+  document.querySelectorAll(".wp-tool-btn").forEach(b => b.disabled = running);
+  const badge = $("wpStatusBadge");
+  if (badge) {
+    badge.className = `badge badge-status ${running ? "running" : "idle"}`;
+    badge.textContent = running ? "● Running" : "● Idle";
+  }
+}
+
+function runWpTool(key) {
+  const target = $("wpTarget").value.trim();
+  if (!target) { toast("Enter target URL", "danger"); $("wpTarget").focus(); return; }
+  show("wpCard", true);
+  $("wpTerminal").innerHTML = "";
+  $("wpResults").innerHTML = "";
+  _wpSetRunning(true);
+
+  fetch(`/api/wp/run/${key}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); _wpSetRunning(false); return; }
+    _activeWpJobId = data.id;
+  })
+  .catch(e => { toast(e.message, "danger"); _wpSetRunning(false); });
+}
+
+function runAllWpTools() {
+  const target = $("wpTarget").value.trim();
+  if (!target) { toast("Enter target URL", "danger"); $("wpTarget").focus(); return; }
+  show("wpCard", true);
+  $("wpTerminal").innerHTML = "";
+  $("wpResults").innerHTML = "";
+  _wpSetRunning(true);
+
+  fetch("/api/wp/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); _wpSetRunning(false); return; }
+    _activeWpJobId = data.id;
+  })
+  .catch(e => { toast(e.message, "danger"); _wpSetRunning(false); });
+}
+
+function stopWpJob() {
+  if (!_activeWpJobId) return;
+  fetch(`/api/wp/stop/${_activeWpJobId}`, { method: "POST" })
+    .then(() => toast("Stop signal sent", "warning"));
+}
+
+function clearWpOutput() {
+  $("wpTerminal").innerHTML = "";
+  $("wpResults").innerHTML = "";
+}
+
+function appendWpResult(data) {
+  const el = $("wpResults");
+  if (!el) return;
+  const block = document.createElement("div");
+  block.className = "wp-result-block";
+  switch (data.type) {
+    case "rest_users": block.innerHTML = _wpRenderUsers(data);     break;
+    case "xmlrpc":     block.innerHTML = _wpRenderXmlrpc(data);    break;
+    case "hardening":  block.innerHTML = _wpRenderHardening(data); break;
+    case "backup":     block.innerHTML = _wpRenderBackup(data);    break;
+    case "headers":    block.innerHTML = _wpRenderHeaders(data);   break;
+    case "recon":      block.innerHTML = _wpRenderRecon(data);     break;
+    default:           block.innerHTML = `<pre class="p-2" style="font-size:.72rem">${JSON.stringify(data, null, 2)}</pre>`;
+  }
+  el.appendChild(block);
+  block.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function _wpScoreColor(s) {
+  return s >= 80 ? "var(--green)" : s >= 60 ? "var(--yellow)" : "var(--red)";
+}
+
+function _wpScoreRow(score, grade) {
+  const c = _wpScoreColor(score);
+  return `<div class="wp-score-row">
+    <div class="wp-score-val" style="color:${c}">${score}/100</div>
+    <div class="wp-score-grade" style="color:${c}">${grade}</div>
+    <div class="wp-score-bar-wrap"><div class="wp-score-bar" style="width:${score}%;background:${c}"></div></div>
+  </div>`;
+}
+
+function _wpRenderUsers(data) {
+  const users = data.users || [];
+  const title = `<div class="wp-result-title ${users.length ? "text-danger" : ""}"><i class="bi bi-people-fill me-2"></i>REST API Users${users.length ? " — " + users.length + " found" : ""}</div>`;
+  if (!users.length) return title + `<div class="wp-finding pass"><i class="bi bi-check-circle me-1"></i>No users exposed via REST API or author enumeration</div>`;
+  const rows = users.map(u =>
+    `<tr><td>${u.id}</td><td><code>${u.slug}</code></td><td>${u.name}</td><td>${u.link ? `<a href="${u.link}" target="_blank" class="text-accent" rel="noopener">${u.link.replace(/^https?:\/\/[^/]+/, "") || "/"}</a>` : "—"}</td></tr>`
+  ).join("");
+  return title + `<table class="wp-table"><thead><tr><th>ID</th><th>Login</th><th>Display Name</th><th>Profile</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function _wpRenderXmlrpc(data) {
+  const title = `<div class="wp-result-title ${data.enabled ? "text-danger" : ""}"><i class="bi bi-code-slash me-2"></i>XML-RPC${data.enabled ? ` — ENABLED (${data.method_count || 0} methods)` : ""}</div>`;
+  if (!data.enabled) {
+    const msg = data.blocked ? "XML-RPC reachable but requests are blocked (403/405)" : "XML-RPC disabled / not found (404)";
+    return title + `<div class="wp-finding pass"><i class="bi bi-check-circle me-1"></i>${msg}</div>`;
+  }
+  const danger = (data.dangerous || []);
+  const dangerHtml = danger.length
+    ? `<div class="wp-finding fail"><i class="bi bi-exclamation-triangle me-1"></i><b>Dangerous methods:</b> ${danger.map(m => `<code class="text-danger">${m}</code>`).join(" &nbsp;")}</div>`
+    : "";
+  return title + `<div class="wp-finding fail"><i class="bi bi-exclamation-triangle me-1"></i>XML-RPC is enabled — brute force amplification &amp; SSRF risk</div>${dangerHtml}`;
+}
+
+function _wpCheckRows(checks) {
+  return checks.map(c => {
+    const icon = c.status === "PASS" ? "✓" : c.status === "WARN" ? "⚠" : "✗";
+    const cls  = c.status === "PASS" ? "pass" : c.status === "WARN" ? "warn" : "fail";
+    const val  = c.value ? `<code class="ms-1 wp-hdr-val">${c.value.slice(0, 70)}${c.value.length > 70 ? "…" : ""}</code>` : "";
+    const sev  = c.severity ? `<span class="wp-check-sev sev-${c.severity.toLowerCase()}">${c.severity}</span>` : "";
+    return `<div class="wp-check-row ${cls}"><span class="wp-check-icon">${icon}</span><span class="wp-check-desc">${c.name || c.desc}</span>${val}${sev}</div>`;
+  }).join("");
+}
+
+function _wpRenderHardening(data) {
+  const checks = data.checks || [];
+  return `<div class="wp-result-title"><i class="bi bi-shield-lock me-2"></i>Hardening Audit</div>
+    ${_wpScoreRow(data.score, data.grade)}
+    <div class="wp-check-list">${_wpCheckRows(checks)}</div>`;
+}
+
+function _wpRenderBackup(data) {
+  const found = data.found || [];
+  const title = `<div class="wp-result-title ${found.length ? "text-danger" : ""}"><i class="bi bi-file-zip me-2"></i>Backup Finder${found.length ? " — " + found.length + " exposed" : ""}</div>`;
+  if (!found.length) return title + `<div class="wp-finding pass"><i class="bi bi-check-circle me-1"></i>No exposed backup or sensitive files found (checked ${data.checked || 0} patterns)</div>`;
+  const rows = found.map(f =>
+    `<div class="wp-finding fail"><i class="bi bi-exclamation-triangle me-1"></i><code>/${f.path}</code><span class="ms-2 text-muted small">[${f.status}] ${f.size} bytes — ${f.content_type}</span></div>`
+  ).join("");
+  return title + rows;
+}
+
+function _wpRenderHeaders(data) {
+  const checks = data.checks || [];
+  return `<div class="wp-result-title"><i class="bi bi-ui-checks me-2"></i>Security Headers</div>
+    ${_wpScoreRow(data.score, data.grade)}
+    <div class="wp-check-list">${_wpCheckRows(checks)}</div>`;
+}
+
+function _wpRenderRecon(data) {
+  const items = data.discovered || [];
+  const title = `<div class="wp-result-title"><i class="bi bi-diagram-3 me-2"></i>Sitemap / Recon${items.length ? " — " + items.length + " items" : ""}</div>`;
+  if (!items.length) return title + `<div class="wp-finding pass">Nothing discovered</div>`;
+
+  const section = (label, arr, icon) => {
+    if (!arr.length) return "";
+    const rows = arr.map(i => {
+      const url = i.url && i.url.length > 72 ? i.url.slice(0, 72) + "…" : (i.url || "");
+      const badge = i.http ? `<span class="wp-badge-status">${i.http}</span>` : "";
+      return `<div class="wp-recon-row"><span class="wp-recon-type">${i.type}</span><code>${url}</code>${badge}</div>`;
+    }).join("");
+    return `<div class="wp-recon-section"><div class="wp-recon-hdr"><i class="bi bi-${icon} me-1"></i>${label} (${arr.length})</div>${rows}</div>`;
+  };
+
+  return title
+    + section("robots.txt", items.filter(i => i.source === "robots.txt"), "file-text")
+    + section("Sitemaps",   items.filter(i => i.source && i.source.includes("sitemap")), "map")
+    + section("WP Path Probe", items.filter(i => i.source === "probe"), "hdd-network");
+}
+
 // ── UI helpers ────────────────────────────────────────────────────────────────
 function $(id) { return document.getElementById(id); }
 

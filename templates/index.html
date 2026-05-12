@@ -61,6 +61,7 @@
       <li class="nav-item"><button class="left-tab" data-tab="batch"><i class="bi bi-list-ul me-1"></i>Batch</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="bf"><i class="bi bi-key me-1"></i>Brute</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="sched"><i class="bi bi-clock me-1"></i>Schedule</button></li>
+      <li class="nav-item"><button class="left-tab" data-tab="wp"><i class="bi bi-shield-check me-1"></i>WP Tools</button></li>
     </ul>
 
     <!-- ── Tab: Scan ── -->
@@ -283,6 +284,51 @@
       </div>
     </div>
 
+    <!-- ── Tab: WP Tools ── -->
+    <div id="tab-wp" class="tab-pane">
+      <div class="panel-card">
+        <div class="panel-header"><i class="bi bi-shield-check me-2"></i>WordPress Tools</div>
+        <div class="panel-body">
+          <div class="mb-3">
+            <label class="form-label">Target URL</label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-globe2"></i></span>
+              <input id="wpTarget" type="text" class="form-control fc-dark"
+                     placeholder="https://example.com" autocomplete="off">
+            </div>
+          </div>
+          <div class="wp-tool-grid mb-3">
+            <button class="wp-tool-btn" onclick="runWpTool('rest_users')" id="wpBtn-rest_users">
+              <i class="bi bi-people-fill"></i><span>REST API Users</span>
+            </button>
+            <button class="wp-tool-btn" onclick="runWpTool('xmlrpc')" id="wpBtn-xmlrpc">
+              <i class="bi bi-code-slash"></i><span>XML-RPC Test</span>
+            </button>
+            <button class="wp-tool-btn" onclick="runWpTool('hardening')" id="wpBtn-hardening">
+              <i class="bi bi-shield-lock"></i><span>Hardening Audit</span>
+            </button>
+            <button class="wp-tool-btn" onclick="runWpTool('backup')" id="wpBtn-backup">
+              <i class="bi bi-file-zip"></i><span>Backup Finder</span>
+            </button>
+            <button class="wp-tool-btn" onclick="runWpTool('headers')" id="wpBtn-headers">
+              <i class="bi bi-ui-checks"></i><span>Security Headers</span>
+            </button>
+            <button class="wp-tool-btn" onclick="runWpTool('recon')" id="wpBtn-recon">
+              <i class="bi bi-diagram-3"></i><span>Sitemap / Recon</span>
+            </button>
+          </div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-start flex-fill" id="wpRunAllBtn" onclick="runAllWpTools()">
+              <i class="bi bi-play-circle-fill me-1"></i> Run All Tools
+            </button>
+            <button class="btn btn-outline-danger d-none" id="wpStopBtn" onclick="stopWpJob()">
+              <i class="bi bi-stop-fill"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </aside>
 
   <!-- ── Right panel ── -->
@@ -382,6 +428,21 @@
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- WP Tools output -->
+    <div id="wpCard" class="panel-card mt-2 d-none">
+      <div class="panel-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-shield-check me-2"></i>WP Tools Output</span>
+        <div class="d-flex gap-2 align-items-center">
+          <span id="wpStatusBadge" class="badge badge-status idle">● Idle</span>
+          <button class="btn btn-xs btn-outline-secondary" onclick="clearWpOutput()" title="Clear">
+            <i class="bi bi-trash"></i>
+          </button>
+        </div>
+      </div>
+      <div id="wpTerminal" class="wp-terminal"></div>
+      <div id="wpResults" class="wp-results"></div>
     </div>
 
   </main>
