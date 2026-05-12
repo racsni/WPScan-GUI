@@ -41,6 +41,7 @@
     <button class="btn btn-nav" id="updateDbBtn" onclick="openUpdateModal()" title="Update WPScan DB">
       <i class="bi bi-arrow-repeat"></i> Update DB
     </button>
+    <span id="quotaBadge" class="badge badge-quota d-none" title="WPScan API remaining calls"></span>
     <span id="connBadge" class="badge badge-conn disconnected"><i class="bi bi-circle-fill me-1" style="font-size:.5rem"></i>Connecting…</span>
     <span id="statusBadge" class="badge badge-status idle">● Idle</span>
     <button id="stopBtn" class="btn btn-sm btn-outline-danger d-none">
@@ -142,6 +143,12 @@
                   <label class="form-check-label" for="optRandAgent">
                     Random User-Agent <span class="adv-hint">Rotate browser fingerprint</span>
                   </label>
+                </div>
+                <div class="mt-2">
+                  <label class="form-label mb-1">HTTP Proxy <span class="adv-hint d-inline">e.g. http://127.0.0.1:8080</span></label>
+                  <input id="optProxy" type="text" class="form-control fc-dark" style="font-size:.78rem"
+                         placeholder="http://127.0.0.1:8080" autocomplete="off"
+                         oninput="saveProxy()" value="">
                 </div>
               </div>
             </div>
@@ -316,6 +323,9 @@
             <button class="wp-tool-btn" onclick="runWpTool('recon')" id="wpBtn-recon">
               <i class="bi bi-diagram-3"></i><span>Sitemap / Recon</span>
             </button>
+            <button class="wp-tool-btn" onclick="runWpTool('login_finder')" id="wpBtn-login_finder" style="grid-column:1/-1">
+              <i class="bi bi-door-open"></i><span>Login Page Finder</span>
+            </button>
           </div>
           <div class="d-flex gap-2">
             <button class="btn btn-start flex-fill" id="wpRunAllBtn" onclick="runAllWpTools()">
@@ -443,6 +453,12 @@
       </div>
       <div id="wpTerminal" class="wp-terminal"></div>
       <div id="wpResults" class="wp-results"></div>
+      <div class="wp-report-bar" id="wpReportBar" style="display:none">
+        <span class="text-muted small"><i class="bi bi-file-earmark-check me-1"></i>Tools scan complete</span>
+        <button class="btn btn-xs btn-outline-primary" id="wpPdfBtn" onclick="downloadWpPdf()">
+          <i class="bi bi-filetype-pdf me-1"></i>Full Report PDF
+        </button>
+      </div>
     </div>
 
   </main>

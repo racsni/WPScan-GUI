@@ -31,6 +31,9 @@ def _sess(opts=None):
     if opts and opts.get("random_agent"):
         import random, string
         s.headers["User-Agent"] = "wp-tools/" + "".join(random.choices(string.ascii_lowercase, k=8))
+    if opts and opts.get("proxy"):
+        proxy_url = opts["proxy"].strip()
+        s.proxies = {"http": proxy_url, "https": proxy_url}
     return s
 
 
@@ -517,22 +520,86 @@ def recon_sitemap(target, stop_event, emit, opts=None):
     return discovered
 
 
+# ── 7. Login page finder ──────────────────────────────────────────────────────
+
+_LOGIN_PATHS = [
+    "/wp-login.php", "/wp-admin/", "/login/", "/admin/", "/user/login",
+    "/administrator/", "/admin/login", "/backend/", "/dashboard/",
+    "/account/login", "/portal/", "/secure/login", "/members/login",
+    "/signin", "/sign-in", "/auth/login", "/login.php", "/login.html",
+    "/adminpanel/", "/control/", "/controlpanel/", "/cp/", "/panel/",
+    "/manage/", "/management/", "/wp-admin/admin-ajax.php",
+    "/?page_id=2", "/user", "/users/login", "/auth", "/login/index.php",
+    "/admin/index.php", "/administrator/index.php",
+    "/wp-login.php?action=register", "/wp-signup.php",
+    "/_admin/", "/site/login", "/account/signin", "/home/login",
+    "/wp-content/plugins/", "/wpadmin", "/wordpress/wp-login.php",
+    "/blog/wp-login.php", "/cms/wp-login.php", "/wp/wp-login.php",
+]
+
+_LOGIN_KEYWORDS = [
+    "password", "wp-login", "log in", "sign in", "username",
+    "wp-submit", "user_login", "user_pass", "loginform", "login-form",
+]
+
+
+def login_finder(target, stop_event, emit, opts=None):
+    s = _sess(opts)
+    emit("line", f"[*] Searching for login pages — {len(_LOGIN_PATHS)} paths to check…")
+
+    found = []
+    for path in _LOGIN_PATHS:
+        if stop_event.is_set():
+            break
+        r = _get(s, target, path)
+        if r is None:
+            continue
+        status = r.status_code
+        if status not in (200, 301, 302):
+            continue
+
+        text_sample = r.text[:6000].lower() if status == 200 else ""
+        is_login = any(kw in text_sample for kw in _LOGIN_KEYWORDS)
+        redirect  = f" → {r.url}" if r.url and r.url.rstrip("/") != _url(target, path).rstrip("/") else ""
+        tag = " ✓ login page" if is_login else ""
+
+        mark = "[+]" if is_login else "[i]"
+        emit("line", f"    {mark} {path} [{status}]{redirect}{tag}")
+        found.append({
+            "path": path, "url": r.url, "status": status, "is_login": is_login,
+        })
+
+    login_pages = [f for f in found if f["is_login"]]
+    if not login_pages:
+        emit("line", "\n[-] No confirmed login pages found")
+    else:
+        emit("line", f"\n[!!] {len(login_pages)} confirmed login page(s) found:")
+        for lp in login_pages:
+            emit("line", f"    [+] {lp['url']}")
+
+    emit("result", {"type": "login_finder", "found": found,
+                    "checked": len(_LOGIN_PATHS)})
+    return found
+
+
 # ── Run all ───────────────────────────────────────────────────────────────────
 
 TOOLS = {
-    "rest_users": rest_api_users,
-    "xmlrpc":     xmlrpc_test,
-    "hardening":  hardening_check,
-    "backup":     backup_scan,
-    "headers":    check_headers,
-    "recon":      recon_sitemap,
+    "rest_users":   rest_api_users,
+    "xmlrpc":       xmlrpc_test,
+    "hardening":    hardening_check,
+    "backup":       backup_scan,
+    "headers":      check_headers,
+    "recon":        recon_sitemap,
+    "login_finder": login_finder,
 }
 
 TOOL_LABELS = {
-    "rest_users": "REST API Users",
-    "xmlrpc":     "XML-RPC Test",
-    "hardening":  "Hardening Audit",
-    "backup":     "Backup Finder",
-    "headers":    "Security Headers",
-    "recon":      "Sitemap / Recon",
+    "rest_users":   "REST API Users",
+    "xmlrpc":       "XML-RPC Test",
+    "hardening":    "Hardening Audit",
+    "backup":       "Backup Finder",
+    "headers":      "Security Headers",
+    "recon":        "Sitemap / Recon",
+    "login_finder": "Login Page Finder",
 }

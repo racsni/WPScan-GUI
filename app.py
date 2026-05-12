@@ -106,6 +106,8 @@ def _build_extra_flags(opts):
         extra.append("--force")
     if opts.get("random_agent"):
         extra.append("--random-user-agent")
+    if opts.get("proxy"):
+        extra += ["--proxy", opts["proxy"].strip()]
     return extra
 
 
@@ -879,6 +881,7 @@ def _wp_emit(job_id):
             socketio.emit("wp_line", {"id": job_id, "line": payload})
         elif kind == "result":
             socketio.emit("wp_result", {"id": job_id, **payload})
+            _wp_jobs[job_id].setdefault("results", []).append(payload)
     return _emit
 
 
@@ -934,7 +937,8 @@ def wp_run():
         return jsonify({"error": f"Unknown tool(s): {invalid}"}), 400
 
     job_id = uuid.uuid4().hex[:8]
-    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running"}
+    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running",
+                        "target": target, "results": []}
 
     threading.Thread(
         target=_wp_run_all,
@@ -960,7 +964,8 @@ def wp_run_one(tool_key):
         target = "https://" + target
 
     job_id = uuid.uuid4().hex[:8]
-    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running"}
+    _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running",
+                        "target": target, "results": []}
 
     threading.Thread(
         target=_wp_run_tool,
@@ -978,6 +983,198 @@ def wp_stop(job_id):
         return jsonify({"error": "Not found"}), 404
     rec["stop_event"].set()
     return jsonify({"ok": True})
+
+
+@app.route("/api/wpscan/quota", methods=["GET"])
+def wpscan_quota():
+    import requests as _req
+    token = request.args.get("token", "").strip()
+    if not token:
+        return jsonify({"error": "No token"}), 400
+    try:
+        r = _req.get(
+            "https://wpscan.com/api/v3/status",
+            headers={"Authorization": f"Token token={token}"},
+            timeout=8,
+        )
+        return jsonify(r.json()), r.status_code
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
+@app.route("/api/wp/report/<job_id>/pdf", methods=["GET"])
+def wp_report_pdf(job_id):
+    rec = _wp_jobs.get(job_id)
+    if not rec:
+        return jsonify({"error": "Job not found or expired"}), 404
+    pdf_bytes = _wp_pdf_report(rec.get("target", "—"), rec.get("results", []))
+    return send_file(
+        BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"wp-tools-{job_id}.pdf",
+    )
+
+
+def _wp_pdf_report(target: str, results: list) -> bytes:
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4,
+                            rightMargin=2*cm, leftMargin=2*cm,
+                            topMargin=2*cm, bottomMargin=2*cm)
+    ST   = getSampleStyleSheet()
+    BG   = colors.HexColor("#0d1117")  # noqa: F841
+    CARD = colors.HexColor("#161b22")
+    HDR  = colors.HexColor("#21262d")
+    BORD = colors.HexColor("#30363d")
+    ACC  = colors.HexColor("#58a6ff")
+    ACC2 = colors.HexColor("#79c0ff")
+    RED  = colors.HexColor("#da3633")
+    GRN  = colors.HexColor("#3fb950")
+    YEL  = colors.HexColor("#d29922")
+    TXT  = colors.HexColor("#c9d1d9")
+    MUT  = colors.HexColor("#8b949e")
+
+    def ps(name, **kw):
+        return ParagraphStyle(name, parent=kw.pop("parent", ST["Normal"]), **kw)
+
+    title_s = ps("T",  textColor=ACC,  fontSize=18, spaceAfter=2, fontName="Helvetica-Bold")
+    by_s    = ps("BY", textColor=MUT,  fontSize=8,  spaceAfter=8)
+    h2_s    = ps("H2", textColor=ACC2, fontSize=11, spaceAfter=4, spaceBefore=12, fontName="Helvetica-Bold")
+    body_s  = ps("B",  textColor=TXT,  fontSize=9,  spaceAfter=3)
+    meta_s  = ps("M",  textColor=MUT,  fontSize=8,  spaceAfter=8)
+    ok_s    = ps("OK", textColor=GRN,  fontSize=9,  spaceAfter=3)
+    fail_s  = ps("FL", textColor=RED,  fontSize=9,  spaceAfter=3, leftIndent=8)
+    warn_s  = ps("WN", textColor=YEL,  fontSize=9,  spaceAfter=3, leftIndent=8)
+    code_s  = ps("C",  textColor=TXT,  fontSize=7,  fontName="Courier", spaceAfter=2, leftIndent=6)
+
+    def tbl_style(extra=None):
+        base = [
+            ("BACKGROUND",    (0, 0), (-1, 0), HDR),
+            ("TEXTCOLOR",     (0, 0), (-1, 0), MUT),
+            ("FONTSIZE",      (0, 0), (-1, 0), 7),
+            ("FONTNAME",      (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID",          (0, 0), (-1, -1), 0.4, BORD),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [CARD, colors.HexColor("#1c2128")]),
+            ("TEXTCOLOR",     (0, 1), (-1, -1), TXT),
+            ("FONTSIZE",      (0, 1), (-1, -1), 8),
+            ("TOPPADDING",    (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 6),
+        ]
+        if extra:
+            base += extra
+        return TableStyle(base)
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    story = []
+    story.append(Paragraph("WPScan GUI — WP Tools Report", title_s))
+    story.append(Paragraph("Készítette <b>Mocsári Richárd</b>  ·  Made by MRX", by_s))
+    story.append(Paragraph(f"Target: <b>{target}</b>  |  Generated: <b>{now}</b>", meta_s))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=BORD, spaceAfter=10))
+
+    _SEV_COLOR = {"CRITICAL": "#f85149", "HIGH": "#ff7b72",
+                  "MEDIUM": "#d29922", "LOW": "#3fb950", "INFO": "#8b949e"}
+
+    for res in results:
+        rtype = res.get("type", "")
+
+        if rtype == "rest_users":
+            story.append(Paragraph("REST API User Enumeration", h2_s))
+            users = res.get("users", [])
+            if not users:
+                story.append(Paragraph("✓ No users exposed via REST API or author enumeration.", ok_s))
+            else:
+                story.append(Paragraph(f"⚠ {len(users)} user(s) found:", fail_s))
+                rows = [["ID", "Login (slug)", "Display Name"]] + [
+                    [str(u.get("id", "")), u.get("slug", ""), u.get("name", "")] for u in users
+                ]
+                t = Table(rows, colWidths=[2*cm, 7*cm, 6.5*cm])
+                t.setStyle(tbl_style())
+                story.append(t)
+
+        elif rtype == "xmlrpc":
+            story.append(Paragraph("XML-RPC Test", h2_s))
+            if res.get("enabled"):
+                story.append(Paragraph(
+                    f"⚠ XML-RPC ENABLED — {res.get('method_count', 0)} methods available", fail_s))
+                danger = res.get("dangerous", [])
+                if danger:
+                    story.append(Paragraph(
+                        "Dangerous methods: " + ", ".join(danger), fail_s))
+            else:
+                msg = "XML-RPC blocked (403/405)" if res.get("blocked") else "XML-RPC disabled / not found"
+                story.append(Paragraph(f"✓ {msg}", ok_s))
+
+        elif rtype in ("hardening", "headers"):
+            label = "Hardening Audit" if rtype == "hardening" else "Security Headers"
+            story.append(Paragraph(label, h2_s))
+            score = res.get("score", 0)
+            grade = res.get("grade", "?")
+            sc = "#3fb950" if score >= 80 else "#d29922" if score >= 60 else "#da3633"
+            story.append(Paragraph(
+                f'Score: <font color="{sc}"><b>{score}/100  Grade {grade}</b></font>', body_s))
+            for chk in res.get("checks", []):
+                name = chk.get("name") or chk.get("desc", "")
+                sev  = chk.get("severity", "")
+                sc_c = _SEV_COLOR.get(sev, "#8b949e")
+                if chk["status"] == "PASS":
+                    story.append(Paragraph(f'✓ {name}', ok_s))
+                elif chk["status"] == "WARN":
+                    story.append(Paragraph(
+                        f'<font color="{sc_c}">⚠ {name}</font>', warn_s))
+                else:
+                    story.append(Paragraph(
+                        f'<font color="{sc_c}">✗ [{sev}] {name}</font>', fail_s))
+
+        elif rtype == "backup":
+            story.append(Paragraph("Backup / Sensitive File Scan", h2_s))
+            found = res.get("found", [])
+            if not found:
+                story.append(Paragraph(
+                    f"✓ No exposed files (checked {res.get('checked', 0)} patterns)", ok_s))
+            else:
+                story.append(Paragraph(f"⚠ {len(found)} exposed file(s):", fail_s))
+                rows = [["Path", "HTTP", "Size", "Content-Type"]] + [
+                    [f["path"], str(f["status"]), str(f.get("size", "?")), f.get("content_type", "?")]
+                    for f in found
+                ]
+                t = Table(rows, colWidths=[8*cm, 1.5*cm, 2*cm, 4*cm])
+                t.setStyle(tbl_style())
+                story.append(t)
+
+        elif rtype == "recon":
+            story.append(Paragraph("Sitemap / Robots / Path Recon", h2_s))
+            items = res.get("discovered", [])
+            if not items:
+                story.append(Paragraph("Nothing discovered.", meta_s))
+            else:
+                rows = [["Source", "Type", "URL / Path"]] + [
+                    [i.get("source", ""), i.get("type", ""), i.get("url", "")[:80]]
+                    for i in items[:60]
+                ]
+                t = Table(rows, colWidths=[3*cm, 2*cm, 10.5*cm])
+                t.setStyle(tbl_style())
+                story.append(t)
+                if len(items) > 60:
+                    story.append(Paragraph(f"… and {len(items) - 60} more", meta_s))
+
+        elif rtype == "login_finder":
+            story.append(Paragraph("Login Page Finder", h2_s))
+            found = res.get("found", [])
+            login_pages = [f for f in found if f.get("is_login")]
+            if not login_pages:
+                story.append(Paragraph(
+                    f"✓ No confirmed login pages found (checked {res.get('checked', 0)} paths)", ok_s))
+            else:
+                story.append(Paragraph(f"⚠ {len(login_pages)} login page(s) found:", fail_s))
+                for f in login_pages:
+                    story.append(Paragraph(
+                        f'  • {f["path"]}  [{f["status"]}]  →  {f.get("url", "")}', code_s))
+
+        story.append(Spacer(1, .15*cm))
+
+    doc.build(story)
+    return buf.getvalue()
 
 
 def _free_port(start: int = 5100) -> int:

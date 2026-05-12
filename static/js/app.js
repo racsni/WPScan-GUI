@@ -141,9 +141,10 @@ function startScan() {
   const target   = $("targetUrl").value.trim();
   const apiToken = $("apiToken").value.trim();
   const opts = {
-    disable_tls:  $("optTls")?.checked      ?? false,
-    force:        $("optForce")?.checked    ?? false,
+    disable_tls:  $("optTls")?.checked       ?? false,
+    force:        $("optForce")?.checked     ?? false,
     random_agent: $("optRandAgent")?.checked ?? false,
+    proxy:        ($("optProxy")?.value || "").trim() || null,
   };
 
   if (!target) { toast("Please enter a target URL", "danger"); $("targetUrl").focus(); return; }
@@ -586,17 +587,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("stopBtn")?.addEventListener("click", stopScan);
   loadToken();
+  loadProxy();
   loadHistory();
   loadScheduleJobs();
   updateSchedHint();
 });
 
-// ── API Token ─────────────────────────────────────────────────────────────────
+// ── API Token + Quota ─────────────────────────────────────────────────────────
 const TOKEN_KEY = "wpscan_api_token";
+const PROXY_KEY = "wpscan_proxy";
 
 function loadToken() {
   const saved = localStorage.getItem(TOKEN_KEY) || "";
-  if (saved) { $("apiToken").value = saved; _updateTokenUI(true); }
+  if (saved) { $("apiToken").value = saved; _updateTokenUI(true); fetchQuota(saved); }
 }
 function saveToken() {
   const val = $("apiToken").value.trim();
@@ -604,9 +607,41 @@ function saveToken() {
     localStorage.setItem(TOKEN_KEY, val);
     _updateTokenUI(true);
     toast("API token saved", "success");
+    fetchQuota(val);
   } else {
     clearToken();
   }
+}
+
+function fetchQuota(token) {
+  if (!token) token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) return;
+  fetch(`/api/wpscan/quota?token=${encodeURIComponent(token)}`)
+    .then(r => r.json())
+    .then(data => {
+      const badge = $("quotaBadge");
+      if (!badge) return;
+      if (data.error || data.requests_remaining === undefined) {
+        badge.classList.add("d-none");
+        return;
+      }
+      const remaining = data.requests_remaining;
+      badge.textContent = `API: ${remaining} req left`;
+      badge.className = `badge badge-quota ${remaining < 10 ? "quota-low" : remaining < 30 ? "quota-mid" : "quota-ok"}`;
+    })
+    .catch(() => {});
+}
+
+function saveProxy() {
+  const val = ($("optProxy")?.value || "").trim();
+  if (val) localStorage.setItem(PROXY_KEY, val);
+  else localStorage.removeItem(PROXY_KEY);
+}
+
+function loadProxy() {
+  const saved = localStorage.getItem(PROXY_KEY) || "";
+  const el = $("optProxy");
+  if (el && saved) el.value = saved;
 }
 function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
@@ -661,8 +696,13 @@ socket.on("wp_status", ({ id, status, msg }) => {
     show("wpStopBtn", false);
     $("wpRunAllBtn").disabled = false;
     document.querySelectorAll(".wp-tool-btn").forEach(b => b.disabled = false);
-    if (status === "done") toast("WP Tools complete", "success");
-    else if (msg)          toast(msg, status === "error" ? "danger" : "warning");
+    if (status === "done") {
+      toast("WP Tools complete", "success");
+      const bar = $("wpReportBar");
+      if (bar) { bar.style.display = "flex"; bar.dataset.jobId = id; }
+    } else if (msg) {
+      toast(msg, status === "error" ? "danger" : "warning");
+    }
   }
 });
 
@@ -677,18 +717,31 @@ function _wpSetRunning(running) {
   }
 }
 
+function downloadWpPdf() {
+  const bar = $("wpReportBar");
+  const jid = bar?.dataset.jobId || _activeWpJobId;
+  if (!jid) return;
+  window.location.href = `/api/wp/report/${jid}/pdf`;
+}
+
+function _wpOpts() {
+  return { proxy: ($("optProxy")?.value || "").trim() || null };
+}
+
 function runWpTool(key) {
   const target = $("wpTarget").value.trim();
   if (!target) { toast("Enter target URL", "danger"); $("wpTarget").focus(); return; }
   show("wpCard", true);
   $("wpTerminal").innerHTML = "";
   $("wpResults").innerHTML = "";
+  const bar = $("wpReportBar");
+  if (bar) bar.style.display = "none";
   _wpSetRunning(true);
 
   fetch(`/api/wp/run/${key}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ target, opts: _wpOpts() }),
   })
   .then(r => r.json())
   .then(data => {
@@ -704,12 +757,14 @@ function runAllWpTools() {
   show("wpCard", true);
   $("wpTerminal").innerHTML = "";
   $("wpResults").innerHTML = "";
+  const bar = $("wpReportBar");
+  if (bar) bar.style.display = "none";
   _wpSetRunning(true);
 
   fetch("/api/wp/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ target, opts: _wpOpts() }),
   })
   .then(r => r.json())
   .then(data => {
@@ -741,8 +796,9 @@ function appendWpResult(data) {
     case "hardening":  block.innerHTML = _wpRenderHardening(data); break;
     case "backup":     block.innerHTML = _wpRenderBackup(data);    break;
     case "headers":    block.innerHTML = _wpRenderHeaders(data);   break;
-    case "recon":      block.innerHTML = _wpRenderRecon(data);     break;
-    default:           block.innerHTML = `<pre class="p-2" style="font-size:.72rem">${JSON.stringify(data, null, 2)}</pre>`;
+    case "recon":         block.innerHTML = _wpRenderRecon(data);       break;
+    case "login_finder":  block.innerHTML = _wpRenderLoginFinder(data); break;
+    default:              block.innerHTML = `<pre class="p-2" style="font-size:.72rem">${JSON.stringify(data, null, 2)}</pre>`;
   }
   el.appendChild(block);
   block.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -837,6 +893,40 @@ function _wpRenderRecon(data) {
     + section("robots.txt", items.filter(i => i.source === "robots.txt"), "file-text")
     + section("Sitemaps",   items.filter(i => i.source && i.source.includes("sitemap")), "map")
     + section("WP Path Probe", items.filter(i => i.source === "probe"), "hdd-network");
+}
+
+function _wpRenderLoginFinder(data) {
+  const found = data.found || [];
+  const loginPages = found.filter(f => f.is_login);
+  const allHits    = found.filter(f => !f.is_login);
+
+  const title = `<div class="wp-result-title ${loginPages.length ? "text-danger" : ""}"><i class="bi bi-door-open me-2"></i>Login Page Finder — checked ${data.checked || 0} paths</div>`;
+
+  if (!found.length) {
+    return title + `<div class="wp-finding pass"><i class="bi bi-check-circle me-1"></i>No accessible login pages found</div>`;
+  }
+
+  const confirmed = loginPages.map(f =>
+    `<div class="wp-check-row fail">
+      <span class="wp-check-icon">✗</span>
+      <span class="wp-check-desc"><code>${f.path}</code></span>
+      <span class="wp-hdr-val ms-1">[${f.status}]</span>
+      ${f.url !== f.path ? `<span class="text-muted small ms-1">→ ${f.url}</span>` : ""}
+      <span class="wp-check-sev sev-high">LOGIN</span>
+    </div>`
+  ).join("");
+
+  const others = allHits.length
+    ? `<div class="wp-check-row" style="color:var(--muted);font-size:.7rem;padding:.2rem .7rem">
+        + ${allHits.length} reachable path(s) without login form
+       </div>`
+    : "";
+
+  return title
+    + (loginPages.length
+        ? `<div class="wp-finding fail"><i class="bi bi-exclamation-triangle me-1"></i><b>${loginPages.length} confirmed login page(s) detected</b></div>`
+        : `<div class="wp-finding pass"><i class="bi bi-check-circle me-1"></i>No login forms found in reachable pages</div>`)
+    + `<div class="wp-check-list">${confirmed}${others}</div>`;
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────
