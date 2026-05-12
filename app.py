@@ -1,0 +1,881 @@
+from flask import Flask, render_template, request, jsonify, send_file
+from flask_socketio import SocketIO
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.lib import colors
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+)
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+import subprocess
+import threading
+import uuid
+import json
+import os
+import re
+from datetime import datetime
+from io import BytesIO
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = os.urandom(24).hex()
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*")
+
+REPORTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
+os.makedirs(REPORTS_DIR, exist_ok=True)
+
+_scans    = {}
+_bf_scans = {}
+
+# ── APScheduler ────────────────────────────────────────────────────────────────
+_bg_sched = BackgroundScheduler(daemon=True)
+_bg_sched.start()
+
+SCAN_MODES = {
+    "quick": {
+        "label": "Quick Scan", "icon": "bi-lightning-charge", "color": "success",
+        "desc": "WordPress version & known CVEs only — fastest",
+        "flags": [],
+    },
+    "standard": {
+        "label": "Standard Scan", "icon": "bi-search", "color": "info",
+        "desc": "Passive plugin & theme enumeration + users",
+        "flags": ["--enumerate", "p,t,u"],
+    },
+    "full": {
+        "label": "Full Scan", "icon": "bi-shield-shaded", "color": "warning",
+        "desc": "All plugins, all themes, users — mixed detection",
+        "flags": ["--enumerate", "ap,at,u"],
+    },
+    "aggressive": {
+        "label": "Aggressive Scan", "icon": "bi-radioactive", "color": "danger",
+        "desc": "Max enumeration + aggressive detection + config backups (slow)",
+        "flags": [
+            "--enumerate", "ap,at,u,tt,cb,dbe",
+            "--plugins-detection", "aggressive",
+            "--themes-detection", "aggressive",
+        ],
+    },
+}
+
+PROGRESS_MAP = [
+    (r"\[.?\]\s*URL:",              5,  "Connecting to target"),
+    (r"Interesting Finding",       15,  "Checking interesting findings"),
+    (r"WordPress version",         25,  "Version detected"),
+    (r"theme in use",              35,  "Theme detection"),
+    (r"Enumerating.*[Pp]lugin",   45,  "Enumerating plugins"),
+    (r"Checking [Pp]lugin",        55,  "Checking plugin versions"),
+    (r"Enumerating.*[Tt]heme",    65,  "Enumerating themes"),
+    (r"Checking [Tt]heme",         72,  "Checking theme versions"),
+    (r"Enumerating [Uu]ser",       80,  "User enumeration"),
+    (r"Timthumbs",                 85,  "Timthumbs scan"),
+    (r"Config [Bb]ackup",          90,  "Config backups"),
+    (r"DB [Ee]xport",              93,  "DB exports"),
+    (r"Finished:",                 99,  "Finishing"),
+]
+
+_ANSI_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
+
+def _strip(text):
+    return _ANSI_RE.sub("", text)
+
+
+def _make_record(scan_id, target, mode):
+    return {
+        "id": scan_id, "target": target, "mode": mode,
+        "mode_label": SCAN_MODES[mode]["label"],
+        "status": "starting",
+        "started_at": datetime.now().isoformat(),
+        "completed_at": None,
+        "process": None,
+        "stop_event": threading.Event(),
+        "cli_output": [], "json_data": None,
+        "reports_ready": False, "error": None,
+    }
+
+
+def _build_extra_flags(opts):
+    extra = []
+    if opts.get("disable_tls"):
+        extra.append("--disable-tls-checks")
+    if opts.get("force"):
+        extra.append("--force")
+    if opts.get("random_agent"):
+        extra.append("--random-user-agent")
+    return extra
+
+
+def _emit_progress(scan_id, line):
+    for pattern, pct, label in PROGRESS_MAP:
+        if re.search(pattern, line, re.IGNORECASE):
+            socketio.emit("scan_progress", {"id": scan_id, "pct": pct, "label": label})
+            break
+
+
+# ── Scanner thread ─────────────────────────────────────────────────────────────
+
+def _run(scan_id, target, mode, api_token, opts):
+    rec = _scans[scan_id]
+    base_flags = SCAN_MODES[mode]["flags"] + _build_extra_flags(opts)
+
+    cmd = ["wpscan", "--url", target, "--no-update", "--format", "cli-no-colour"] + base_flags
+    if api_token:
+        cmd += ["--api-token", api_token]
+
+    socketio.emit("scan_line", {"id": scan_id, "line": f"[*] Command: {' '.join(cmd)}\n"})
+
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        rec["process"] = proc
+        rec["status"] = "running"
+        socketio.emit("scan_status", {"id": scan_id, "status": "running"})
+
+        for raw in proc.stdout:
+            if rec["stop_event"].is_set():
+                proc.terminate()
+                break
+            line = _strip(raw.rstrip("\n"))
+            rec["cli_output"].append(line)
+            socketio.emit("scan_line", {"id": scan_id, "line": line})
+            _emit_progress(scan_id, line)
+
+        proc.wait()
+        rec["exit_code"] = proc.returncode
+
+    except Exception as exc:
+        rec["status"] = "error"
+        rec["error"] = str(exc)
+        socketio.emit("scan_status", {"id": scan_id, "status": "error", "msg": str(exc)})
+        return
+
+    if rec["stop_event"].is_set():
+        rec["status"] = "stopped"
+        socketio.emit("scan_status", {"id": scan_id, "status": "stopped"})
+        _save_txt(rec)
+        return
+
+    _save_txt(rec)
+
+    if rec.get("exit_code") == 4:
+        socketio.emit("scan_line", {"id": scan_id,
+            "line": "\n[!] WPScan exited with error (code 4). Try enabling 'Force scan' in Advanced Options."})
+        rec["json_data"] = _cli_fallback_json(rec, target, mode)
+        _finish_scan(scan_id, rec)
+        return
+
+    rec["status"] = "generating"
+    socketio.emit("scan_status", {"id": scan_id, "status": "generating"})
+    socketio.emit("scan_line", {"id": scan_id, "line": "\n[*] Generating structured reports…"})
+    socketio.emit("scan_progress", {"id": scan_id, "pct": 100, "label": "Generating reports"})
+
+    json_cmd = ["wpscan", "--url", target, "--no-update", "--format", "json"] + base_flags
+    if api_token:
+        json_cmd += ["--api-token", api_token]
+
+    try:
+        jp = subprocess.run(json_cmd, capture_output=True, text=True, timeout=600)
+        raw_json = (jp.stdout or "").strip()
+        if jp.stderr and jp.stderr.strip():
+            for err_line in jp.stderr.splitlines():
+                clean = _strip(err_line)
+                if clean:
+                    socketio.emit("scan_line", {"id": scan_id, "line": f"[!] {clean}"})
+        json_data = json.loads(raw_json) if raw_json else {}
+    except json.JSONDecodeError as exc:
+        socketio.emit("scan_line", {"id": scan_id,
+            "line": f"\n[!] JSON parse error: {exc} — using CLI fallback"})
+        json_data = _cli_fallback_json(rec, target, mode)
+    except Exception as exc:
+        socketio.emit("scan_line", {"id": scan_id, "line": f"\n[!] Report error: {exc}"})
+        json_data = _cli_fallback_json(rec, target, mode)
+
+    rec["json_data"] = json_data
+    _finish_scan(scan_id, rec)
+
+
+def _finish_scan(scan_id, rec):
+    json_path = os.path.join(REPORTS_DIR, f"{scan_id}.json")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(rec["json_data"], f, indent=2)
+
+    rec["status"] = "done"
+    rec["completed_at"] = datetime.now().isoformat()
+    rec["reports_ready"] = True
+
+    s = _summary(rec["json_data"])
+    socketio.emit("scan_chart", {
+        "id": scan_id,
+        "vuln_components": [
+            len(s["wp_vulns"]),
+            sum(len(p["vulns"]) for p in s["plugins"]),
+            sum(len(t["vulns"]) for t in s["themes"]),
+        ],
+        "plugin_status": [
+            sum(1 for p in s["plugins"] if p["vulns"]),
+            sum(1 for p in s["plugins"] if not p["vulns"]),
+        ],
+        "theme_status": [
+            sum(1 for t in s["themes"] if t["vulns"]),
+            sum(1 for t in s["themes"] if not t["vulns"]),
+        ],
+        "users": len(s["users"]),
+        "wp_version": s["wp_version"],
+        "total_vulns": s["vuln_count"],
+    })
+
+    socketio.emit("scan_status", {"id": scan_id, "status": "done",
+                                  "completed_at": rec["completed_at"]})
+    socketio.emit("scan_line", {"id": scan_id, "line": "\n[✓] Reports ready — JSON / HTML / PDF"})
+
+
+def _save_txt(rec):
+    with open(os.path.join(REPORTS_DIR, f"{rec['id']}.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(rec["cli_output"]))
+
+
+def _cli_fallback_json(rec, target, mode):
+    text = "\n".join(rec.get("cli_output", []))
+    wp_ver = None
+    m = re.search(r"WordPress version (\S+)", text)
+    if m:
+        wp_ver = m.group(1)
+    users = re.findall(r"^\s*\[[\+i]\]\s+(\w+)\s*$", text, re.MULTILINE)
+    interesting = [{"to_s": l.strip()} for l in rec.get("cli_output", [])
+                   if re.match(r"^\s*\[[\+i!\*]\]", l)]
+    return {
+        "_source": "cli_fallback", "target_url": target,
+        "version": {"number": wp_ver, "status": "unknown"} if wp_ver else None,
+        "plugins": {}, "themes": {},
+        "users": {u: {} for u in set(users)},
+        "interesting_findings": interesting,
+    }
+
+
+# ── Brute force ────────────────────────────────────────────────────────────────
+
+def _run_bf(bf_id, target, usernames, wordlist, api_token, opts):
+    rec = _bf_scans[bf_id]
+    cmd = ["wpscan", "--url", target, "--no-update",
+           "--passwords", wordlist, "--format", "cli-no-colour"]
+    if usernames:
+        cmd += ["--usernames", usernames]
+    if api_token:
+        cmd += ["--api-token", api_token]
+    cmd += _build_extra_flags(opts)
+
+    socketio.emit("bf_status", {"id": bf_id, "status": "running"})
+    socketio.emit("bf_line", {"id": bf_id, "line": f"[*] Command: {' '.join(cmd)}\n"})
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        rec["process"] = proc
+        for raw in proc.stdout:
+            if rec["stop_event"].is_set():
+                proc.terminate()
+                break
+            line = _strip(raw.rstrip("\n"))
+            socketio.emit("bf_line", {"id": bf_id, "line": line})
+        proc.wait()
+        rec["status"] = "done"
+        socketio.emit("bf_status", {"id": bf_id, "status": "done"})
+    except Exception as exc:
+        rec["status"] = "error"
+        socketio.emit("bf_status", {"id": bf_id, "status": "error", "msg": str(exc)})
+
+
+def _sched_run(target, mode, api_token, opts):
+    scan_id = uuid.uuid4().hex[:8]
+    rec = _make_record(scan_id, target, mode)
+    _scans[scan_id] = rec
+    socketio.emit("scheduled_scan_started", {"scan_id": scan_id, "target": target})
+    _run(scan_id, target, mode, api_token, opts)
+
+
+# ── Flask routes ───────────────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    return render_template("index.html", modes=SCAN_MODES)
+
+
+@app.route("/api/scan/start", methods=["POST"])
+def api_start():
+    data = request.get_json(force=True) or {}
+    target    = (data.get("target") or "").strip()
+    mode      = data.get("mode", "quick")
+    api_token = (data.get("api_token") or "").strip() or None
+    opts      = data.get("opts") or {}
+    if not target:
+        return jsonify({"error": "Target URL is required"}), 400
+    if mode not in SCAN_MODES:
+        return jsonify({"error": "Invalid scan mode"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+    scan_id = uuid.uuid4().hex[:8]
+    rec = _make_record(scan_id, target, mode)
+    _scans[scan_id] = rec
+    threading.Thread(target=_run, args=(scan_id, target, mode, api_token, opts), daemon=True).start()
+    return jsonify({"id": scan_id, "target": target, "mode": mode})
+
+
+@app.route("/api/scan/<scan_id>/stop", methods=["POST"])
+def api_stop(scan_id):
+    rec = _scans.get(scan_id)
+    if not rec:
+        return jsonify({"error": "Not found"}), 404
+    rec["stop_event"].set()
+    p = rec.get("process")
+    if p:
+        try: p.terminate()
+        except: pass
+    return jsonify({"ok": True})
+
+
+@app.route("/api/history")
+def api_history():
+    out = []
+    for rec in reversed(list(_scans.values())):
+        out.append({
+            "id": rec["id"], "target": rec["target"],
+            "mode": rec["mode"], "mode_label": rec["mode_label"],
+            "status": rec["status"], "started_at": rec["started_at"],
+            "completed_at": rec["completed_at"], "reports_ready": rec["reports_ready"],
+        })
+    return jsonify(out[:30])
+
+
+@app.route("/api/reports/<scan_id>/json")
+def dl_json(scan_id):
+    path = os.path.join(REPORTS_DIR, f"{scan_id}.json")
+    if not os.path.exists(path):
+        return jsonify({"error": "Not found"}), 404
+    return send_file(path, mimetype="application/json", as_attachment=True,
+                     download_name=f"wpscan_{scan_id}.json")
+
+
+@app.route("/api/reports/<scan_id>/html")
+def dl_html(scan_id):
+    rec = _scans.get(scan_id)
+    if not rec or not rec.get("json_data"):
+        return jsonify({"error": "Report not ready"}), 404
+    html = _html_report(rec)
+    return send_file(BytesIO(html.encode("utf-8")), mimetype="text/html",
+                     as_attachment=True, download_name=f"wpscan_{scan_id}.html")
+
+
+@app.route("/api/reports/<scan_id>/pdf")
+def dl_pdf(scan_id):
+    rec = _scans.get(scan_id)
+    if not rec or not rec.get("json_data"):
+        return jsonify({"error": "Report not ready"}), 404
+    pdf = _pdf_report(rec)
+    return send_file(BytesIO(pdf), mimetype="application/pdf",
+                     as_attachment=True, download_name=f"wpscan_{scan_id}.pdf")
+
+
+@app.route("/api/diff/<id1>/<id2>")
+def api_diff(id1, id2):
+    def load(sid):
+        path = os.path.join(REPORTS_DIR, f"{sid}.json")
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        rec = _scans.get(sid)
+        return rec["json_data"] if rec and rec.get("json_data") else {}
+
+    d1, d2 = load(id1), load(id2)
+    s1, s2 = _summary(d1), _summary(d2)
+    p1 = {p["slug"] for p in s1["plugins"]}
+    p2 = {p["slug"] for p in s2["plugins"]}
+    t1 = {t["slug"] for t in s1["themes"]}
+    t2 = {t["slug"] for t in s2["themes"]}
+    u1, u2 = set(s1["users"]), set(s2["users"])
+    r1, r2 = _scans.get(id1, {}), _scans.get(id2, {})
+    return jsonify({
+        "scan1": {"id": id1, "target": r1.get("target", id1), "started_at": r1.get("started_at", "")},
+        "scan2": {"id": id2, "target": r2.get("target", id2), "started_at": r2.get("started_at", "")},
+        "plugins": {"added": sorted(p2-p1), "removed": sorted(p1-p2), "common": sorted(p1&p2)},
+        "themes":  {"added": sorted(t2-t1), "removed": sorted(t1-t2)},
+        "users":   {"added": sorted(u2-u1), "removed": sorted(u1-u2)},
+        "vuln_delta": s2["vuln_count"] - s1["vuln_count"],
+        "wp_version": {
+            "before": s1["wp_version"], "after": s2["wp_version"],
+            "changed": s1["wp_version"] != s2["wp_version"],
+        },
+    })
+
+
+@app.route("/api/scan/batch", methods=["POST"])
+def api_batch():
+    data = request.get_json(force=True) or {}
+    targets   = [t.strip() for t in (data.get("targets") or "").splitlines() if t.strip()]
+    mode      = data.get("mode", "quick")
+    api_token = (data.get("api_token") or "").strip() or None
+    opts      = data.get("opts") or {}
+    if not targets:
+        return jsonify({"error": "No targets provided"}), 400
+    if mode not in SCAN_MODES:
+        return jsonify({"error": "Invalid mode"}), 400
+    batch_id = uuid.uuid4().hex[:8]
+
+    def run_batch():
+        for i, t in enumerate(targets):
+            if not t.startswith(("http://", "https://")):
+                t = "https://" + t
+            socketio.emit("batch_progress", {
+                "batch_id": batch_id, "current": i + 1,
+                "total": len(targets), "target": t,
+            })
+            scan_id = uuid.uuid4().hex[:8]
+            rec = _make_record(scan_id, t, mode)
+            _scans[scan_id] = rec
+            _run(scan_id, t, mode, api_token, opts)
+        socketio.emit("batch_done", {"batch_id": batch_id, "total": len(targets)})
+
+    threading.Thread(target=run_batch, daemon=True).start()
+    return jsonify({"batch_id": batch_id, "total": len(targets)})
+
+
+@app.route("/api/wpscan/update", methods=["POST"])
+def api_update():
+    def run_update():
+        socketio.emit("update_started", {})
+        try:
+            proc = subprocess.Popen(["wpscan", "--update"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, bufsize=1)
+            for raw in proc.stdout:
+                line = _strip(raw.rstrip("\n"))
+                if line:
+                    socketio.emit("update_line", {"line": line})
+            proc.wait()
+            socketio.emit("update_done", {"exit_code": proc.returncode})
+        except Exception as exc:
+            socketio.emit("update_done", {"error": str(exc)})
+    threading.Thread(target=run_update, daemon=True).start()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/scheduler/jobs", methods=["GET"])
+def sched_list():
+    out = []
+    for job in _bg_sched.get_jobs():
+        out.append({
+            "id": job.id, "name": job.name,
+            "next_run": job.next_run_time.isoformat() if job.next_run_time else None,
+        })
+    return jsonify(out)
+
+
+@app.route("/api/scheduler/jobs", methods=["POST"])
+def sched_add():
+    data      = request.get_json(force=True) or {}
+    target    = (data.get("target") or "").strip()
+    mode      = data.get("mode", "quick")
+    stype     = data.get("stype", "once")
+    sval      = (data.get("sval") or "").strip()
+    api_token = (data.get("api_token") or "").strip() or None
+    opts      = data.get("opts") or {}
+    if not target:
+        return jsonify({"error": "Target required"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+    jid = uuid.uuid4().hex[:8]
+    try:
+        if stype == "once":
+            trigger = DateTrigger(run_date=datetime.fromisoformat(sval))
+        elif stype == "daily":
+            h, m = map(int, sval.split(":"))
+            trigger = CronTrigger(hour=h, minute=m)
+        elif stype == "weekly":
+            parts = sval.split()
+            h, m  = map(int, parts[1].split(":"))
+            trigger = CronTrigger(day_of_week=parts[0].lower()[:3], hour=h, minute=m)
+        else:
+            return jsonify({"error": "Unknown schedule type"}), 400
+        _bg_sched.add_job(
+            _sched_run, trigger,
+            args=[target, mode, api_token, opts],
+            id=jid, name=f"{target} [{mode}]",
+        )
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+    job = _bg_sched.get_job(jid)
+    return jsonify({
+        "id": jid, "target": target,
+        "next_run": job.next_run_time.isoformat() if job and job.next_run_time else None,
+    })
+
+
+@app.route("/api/scheduler/jobs/<jid>", methods=["DELETE"])
+def sched_del(jid):
+    try:
+        _bg_sched.remove_job(jid)
+        return jsonify({"ok": True})
+    except Exception:
+        return jsonify({"error": "Job not found"}), 404
+
+
+@app.route("/api/bruteforce/start", methods=["POST"])
+def bf_start():
+    data      = request.get_json(force=True) or {}
+    target    = (data.get("target") or "").strip()
+    usernames = (data.get("usernames") or "").strip()
+    wordlist  = (data.get("wordlist") or "/usr/share/wordlists/rockyou.txt").strip()
+    api_token = (data.get("api_token") or "").strip() or None
+    opts      = data.get("opts") or {}
+    if not target:
+        return jsonify({"error": "Target required"}), 400
+    if not os.path.exists(wordlist):
+        return jsonify({"error": f"Wordlist not found: {wordlist}"}), 400
+    if not target.startswith(("http://", "https://")):
+        target = "https://" + target
+    bf_id = uuid.uuid4().hex[:8]
+    _bf_scans[bf_id] = {"stop_event": threading.Event(), "status": "running", "process": None}
+    threading.Thread(target=_run_bf, args=(bf_id, target, usernames, wordlist, api_token, opts),
+                     daemon=True).start()
+    return jsonify({"id": bf_id, "target": target})
+
+
+@app.route("/api/bruteforce/<bf_id>/stop", methods=["POST"])
+def bf_stop_route(bf_id):
+    rec = _bf_scans.get(bf_id)
+    if not rec:
+        return jsonify({"error": "Not found"}), 404
+    rec["stop_event"].set()
+    p = rec.get("process")
+    if p:
+        try: p.terminate()
+        except: pass
+    return jsonify({"ok": True})
+
+
+# ── Report helpers ─────────────────────────────────────────────────────────────
+
+def _summary(data: dict) -> dict:
+    s = {}
+    wp = data.get("version") or {}
+    s["wp_version"] = wp.get("number") or "Unknown"
+    s["wp_status"]  = wp.get("status") or ""
+    s["wp_vulns"]   = wp.get("vulnerabilities") or []
+
+    s["plugins"] = []
+    for slug, info in (data.get("plugins") or {}).items():
+        s["plugins"].append({
+            "slug":     slug,
+            "version":  (info.get("version") or {}).get("number") or "?",
+            "vulns":    info.get("vulnerabilities") or [],
+            "location": info.get("location") or "",
+        })
+
+    s["themes"] = []
+    for slug, info in (data.get("themes") or {}).items():
+        s["themes"].append({
+            "slug":    slug,
+            "version": (info.get("version") or {}).get("number") or "?",
+            "vulns":   info.get("vulnerabilities") or [],
+        })
+
+    users = data.get("users") or {}
+    s["users"] = list(users.keys()) if isinstance(users, dict) else []
+    s["interesting"] = data.get("interesting_findings") or []
+    s["vuln_count"] = (
+        len(s["wp_vulns"])
+        + sum(len(p["vulns"]) for p in s["plugins"])
+        + sum(len(t["vulns"]) for t in s["themes"])
+    )
+    return s
+
+
+def _vuln_html(vuln: dict) -> str:
+    title  = vuln.get("title", "Unknown")
+    refs   = vuln.get("references") or {}
+    cves   = refs.get("cve") or []
+    wpids  = refs.get("wpvulndb") or []
+    cvss   = (vuln.get("cvss") or {}).get("score")
+    links  = []
+    for cve in cves:
+        links.append(f'<a href="https://nvd.nist.gov/vuln/detail/CVE-{cve}" target="_blank">CVE-{cve}</a>')
+    for wpid in wpids:
+        links.append(f'<a href="https://wpscan.com/vulnerability/{wpid}" target="_blank">WPScan</a>')
+    cvss_html = f' &nbsp;<span class="cvss">CVSS {cvss}</span>' if cvss else ""
+    link_html = " &nbsp;" + " ".join(links) if links else ""
+    return f'<div class="vuln-item">⚠ {title}{cvss_html}{link_html}</div>'
+
+
+def _html_report(rec: dict) -> str:
+    d = rec["json_data"]
+    s = _summary(d)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    vuln_color   = "#da3633" if s["vuln_count"] > 0 else "#2ea043"
+    wp_badge_cls = "danger" if s["wp_status"] == "insecure" else ("warning" if s["wp_status"] else "secondary")
+
+    def badge(text, cls):
+        return f'<span class="badge badge-{cls}">{text}</span>'
+
+    plugin_rows = "".join(
+        f"""<tr>
+          <td><code>{p["slug"]}</code></td><td>{p["version"]}</td>
+          <td>{badge(f'{len(p["vulns"])} vuln(s)', "danger") if p["vulns"] else badge("Clean","success")}</td>
+          <td class="vuln-list">{"<br>".join(v.get("title","") for v in p["vulns"][:3])}</td>
+        </tr>"""
+        for p in s["plugins"]
+    )
+    theme_rows = "".join(
+        f"""<tr>
+          <td><code>{t["slug"]}</code></td><td>{t["version"]}</td>
+          <td>{badge(f'{len(t["vulns"])} vuln(s)', "danger") if t["vulns"] else badge("Clean","success")}</td>
+        </tr>"""
+        for t in s["themes"]
+    )
+    wp_vuln_html = "".join(_vuln_html(v) for v in s["wp_vulns"])
+    plugin_vuln_html = "".join(
+        f'<div class="comp-label"><code>{p["slug"]}</code></div>'
+        + "".join(_vuln_html(v) for v in p["vulns"])
+        for p in s["plugins"] if p["vulns"]
+    )
+    theme_vuln_html = "".join(
+        f'<div class="comp-label"><code>{t["slug"]}</code></div>'
+        + "".join(_vuln_html(v) for v in t["vulns"])
+        for t in s["themes"] if t["vulns"]
+    )
+    cli_text = "\n".join(rec.get("cli_output", []))
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>WPScan Report — {rec["target"]}</title>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:"Segoe UI",Arial,sans-serif;background:#0d1117;color:#c9d1d9;padding:2rem}}
+h1{{color:#58a6ff;font-size:2rem;margin-bottom:.25rem}}
+h2{{color:#79c0ff;font-size:1.2rem;margin:2rem 0 .75rem;border-bottom:1px solid #30363d;padding-bottom:.4rem}}
+.meta{{color:#8b949e;font-size:.85rem;margin-bottom:1.5rem}}
+.badge{{display:inline-block;padding:.2em .6em;border-radius:3px;font-size:.78rem;font-weight:600}}
+.badge-danger{{background:#da3633;color:#fff}}.badge-warning{{background:#9e6a03;color:#fff}}
+.badge-success{{background:#2ea043;color:#fff}}.badge-secondary{{background:#30363d;color:#c9d1d9}}
+.stat-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin:1rem 0 2rem}}
+.stat{{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:1.2rem;text-align:center}}
+.stat .val{{font-size:2.2rem;font-weight:700}}
+.stat .lbl{{font-size:.75rem;color:#8b949e;text-transform:uppercase;letter-spacing:.05em;margin-top:.3rem}}
+table{{width:100%;border-collapse:collapse;background:#161b22;border-radius:8px;overflow:hidden;margin-bottom:1.5rem}}
+th{{background:#21262d;color:#8b949e;text-transform:uppercase;font-size:.72rem;letter-spacing:.05em;padding:.7rem 1rem;text-align:left}}
+td{{padding:.65rem 1rem;border-top:1px solid #30363d;font-size:.88rem}}
+tr:hover td{{background:#1c2128}}
+code{{background:#21262d;padding:.1em .4em;border-radius:3px;font-size:.82em}}
+.vuln-item{{background:#1a0a0a;border-left:3px solid #da3633;padding:.5rem .8rem;margin:.3rem 0;border-radius:0 4px 4px 0;font-size:.83rem}}
+.vuln-item a{{color:#79c0ff;font-size:.75rem;margin-left:.3rem}}
+.cvss{{background:#7d3c0030;border:1px solid #da363360;color:#f85149;padding:.1em .4em;border-radius:3px;font-size:.72rem}}
+.vuln-list{{font-size:.78rem;color:#f85149}}
+.comp-label{{color:#8b949e;font-size:.8rem;margin:.6rem 0 .2rem;font-weight:600}}
+pre{{background:#010409;border:1px solid #30363d;border-radius:8px;padding:1rem;font-size:.75rem;overflow-x:auto;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;max-height:500px;overflow-y:auto;font-family:monospace}}
+.brand{{font-size:2rem;font-weight:900;color:#58a6ff;letter-spacing:-1px}}
+.brand span{{color:#79c0ff}}
+.by{{font-size:.75rem;color:#8b949e;margin-top:.2rem}}
+.by strong{{color:#c9d1d9}}
+</style>
+</head>
+<body>
+<div style="margin-bottom:2rem">
+  <div class="brand">WPScan <span>GUI</span></div>
+  <div class="by">
+    <strong>Készítette Mocsári Richárd</strong> &nbsp;·&nbsp; Made by MRX
+  </div>
+</div>
+
+<h1>Scan Report</h1>
+<div class="meta">
+  Target: <strong>{rec["target"]}</strong> &nbsp;|&nbsp;
+  Mode: <strong>{rec["mode_label"]}</strong> &nbsp;|&nbsp;
+  Started: <strong>{rec["started_at"][:19]}</strong> &nbsp;|&nbsp;
+  Generated: <strong>{now}</strong>
+</div>
+
+<div class="stat-grid">
+  <div class="stat"><div class="val" style="color:{vuln_color}">{s["vuln_count"]}</div><div class="lbl">Vulnerabilities</div></div>
+  <div class="stat"><div class="val">{len(s["plugins"])}</div><div class="lbl">Plugins Found</div></div>
+  <div class="stat"><div class="val">{len(s["themes"])}</div><div class="lbl">Themes Found</div></div>
+  <div class="stat"><div class="val">{len(s["users"])}</div><div class="lbl">Users Found</div></div>
+</div>
+
+<h2>WordPress Core</h2>
+<table><tr><th>Version</th><th>Status</th><th>Core Vulnerabilities</th></tr>
+<tr><td><code>{s["wp_version"]}</code></td>
+    <td>{badge(s["wp_status"] or "Unknown", wp_badge_cls)}</td>
+    <td>{len(s["wp_vulns"])}</td></tr></table>
+{wp_vuln_html}
+
+<h2>Plugins ({len(s["plugins"])})</h2>
+{"<table><thead><tr><th>Slug</th><th>Version</th><th>Status</th><th>Vulnerabilities</th></tr></thead><tbody>" + plugin_rows + "</tbody></table>" + plugin_vuln_html if s["plugins"] else "<p style='color:#8b949e;margin-bottom:1rem'>No plugins found.</p>"}
+
+<h2>Themes ({len(s["themes"])})</h2>
+{"<table><thead><tr><th>Slug</th><th>Version</th><th>Status</th></tr></thead><tbody>" + theme_rows + "</tbody></table>" + theme_vuln_html if s["themes"] else "<p style='color:#8b949e;margin-bottom:1rem'>No themes found.</p>"}
+
+<h2>Users ({len(s["users"])})</h2>
+<p style="margin-bottom:1rem">{", ".join(s["users"]) if s["users"] else "None found."}</p>
+
+<h2>Interesting Findings</h2>
+{"".join(f'<div class="vuln-item">{f.get("to_s",f.get("type",""))}</div>' for f in s["interesting"]) or "<p style='color:#8b949e;margin-bottom:1rem'>None.</p>"}
+
+<h2>Raw CLI Output</h2>
+<pre>{cli_text}</pre>
+</body></html>"""
+
+
+def _pdf_report(rec: dict) -> bytes:
+    d = rec["json_data"]
+    s = _summary(d)
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4,
+                            rightMargin=2*cm, leftMargin=2*cm,
+                            topMargin=2*cm, bottomMargin=2*cm)
+    ST   = getSampleStyleSheet()
+    BG   = colors.HexColor("#0d1117")
+    CARD = colors.HexColor("#161b22")
+    HDR  = colors.HexColor("#21262d")
+    BORD = colors.HexColor("#30363d")
+    ACC  = colors.HexColor("#58a6ff")
+    ACC2 = colors.HexColor("#79c0ff")
+    RED  = colors.HexColor("#da3633")
+    GRN  = colors.HexColor("#2ea043")
+    TXT  = colors.HexColor("#c9d1d9")
+    MUT  = colors.HexColor("#8b949e")
+
+    def ps(name, **kw):
+        return ParagraphStyle(name, parent=kw.pop("parent", ST["Normal"]), **kw)
+
+    title_s = ps("T", textColor=ACC,  fontSize=20, spaceAfter=2, fontName="Helvetica-Bold")
+    by_s    = ps("BY", textColor=MUT, fontSize=8,  spaceAfter=10)
+    h2_s    = ps("H2", textColor=ACC2, fontSize=12, spaceAfter=4, spaceBefore=14, fontName="Helvetica-Bold")
+    body_s  = ps("B", textColor=TXT,  fontSize=9,  spaceAfter=3)
+    meta_s  = ps("M", textColor=MUT,  fontSize=8,  spaceAfter=10)
+    code_s  = ps("C", textColor=TXT,  fontSize=7,  fontName="Courier",
+                 backColor=colors.HexColor("#010409"), leftIndent=6, spaceAfter=1)
+    vuln_s  = ps("V", textColor=RED,  fontSize=8,  leftIndent=12, spaceAfter=2)
+
+    def tbl_style(extra=None):
+        base = [
+            ("BACKGROUND",    (0,0),(-1,0), HDR),
+            ("TEXTCOLOR",     (0,0),(-1,0), MUT),
+            ("FONTSIZE",      (0,0),(-1,0), 7),
+            ("FONTNAME",      (0,0),(-1,0), "Helvetica-Bold"),
+            ("GRID",          (0,0),(-1,-1), 0.4, BORD),
+            ("ROWBACKGROUNDS",(0,1),(-1,-1), [CARD, colors.HexColor("#1c2128")]),
+            ("TEXTCOLOR",     (0,1),(-1,-1), TXT),
+            ("FONTSIZE",      (0,1),(-1,-1), 8),
+            ("TOPPADDING",    (0,0),(-1,-1), 5),
+            ("BOTTOMPADDING", (0,0),(-1,-1), 5),
+            ("LEFTPADDING",   (0,0),(-1,-1), 6),
+        ]
+        if extra:
+            base += extra
+        return TableStyle(base)
+
+    story = []
+    story.append(Paragraph("WPScan GUI — Scan Report", title_s))
+    story.append(Paragraph(
+        "Készítette <b>Mocsári Richárd</b>  ·  Made by MRX", by_s))
+    story.append(Paragraph(
+        f"Target: <b>{rec['target']}</b>  |  Mode: <b>{rec['mode_label']}</b>  |  "
+        f"Date: <b>{rec['started_at'][:19]}</b>", meta_s))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=BORD, spaceAfter=10))
+
+    story.append(Paragraph("Summary", h2_s))
+    vc = s["vuln_count"]
+    vc_col = "#da3633" if vc > 0 else "#2ea043"
+    stat_data = [
+        ["Vulnerabilities", "Plugins", "Themes", "Users"],
+        [
+            Paragraph(f'<font color="{vc_col}"><b>{vc}</b></font>', body_s),
+            Paragraph(f"<b>{len(s['plugins'])}</b>", body_s),
+            Paragraph(f"<b>{len(s['themes'])}</b>", body_s),
+            Paragraph(f"<b>{len(s['users'])}</b>", body_s),
+        ],
+    ]
+    st = Table(stat_data, colWidths=[4.25*cm]*4)
+    st.setStyle(tbl_style([
+        ("FONTSIZE",      (0,1),(-1,-1), 16),
+        ("ALIGN",         (0,0),(-1,-1), "CENTER"),
+        ("VALIGN",        (0,0),(-1,-1), "MIDDLE"),
+        ("TOPPADDING",    (0,1),(-1,-1), 10),
+        ("BOTTOMPADDING", (0,1),(-1,-1), 10),
+    ]))
+    story.append(st)
+    story.append(Spacer(1, .3*cm))
+
+    story.append(Paragraph("WordPress Core", h2_s))
+    wp_c = "#da3633" if s["wp_status"] == "insecure" else "#2ea043"
+    story.append(Paragraph(
+        f'Version: <b>{s["wp_version"]}</b>   Status: <font color="{wp_c}"><b>{s["wp_status"] or "Unknown"}</b></font>',
+        body_s))
+    for v in s["wp_vulns"]:
+        cves = (v.get("references") or {}).get("cve") or []
+        cve_str = "  " + ", ".join(f"CVE-{c}" for c in cves) if cves else ""
+        story.append(Paragraph(f'⚠ {v.get("title","")}{cve_str}', vuln_s))
+    story.append(Spacer(1, .2*cm))
+
+    story.append(Paragraph(f'Plugins ({len(s["plugins"])})', h2_s))
+    if s["plugins"]:
+        rows = [["Plugin", "Version", "Vulns"]] + [
+            [p["slug"], p["version"], str(len(p["vulns"]))] for p in s["plugins"]]
+        t = Table(rows, colWidths=[9*cm, 3.5*cm, 2*cm])
+        t.setStyle(tbl_style())
+        story.append(t)
+        for p in s["plugins"]:
+            for v in p["vulns"]:
+                cves = (v.get("references") or {}).get("cve") or []
+                cve_str = "  " + ", ".join(f"CVE-{c}" for c in cves) if cves else ""
+                story.append(Paragraph(f'  [{p["slug"]}] ⚠ {v.get("title","")}{cve_str}', vuln_s))
+    else:
+        story.append(Paragraph("No plugins found.", meta_s))
+    story.append(Spacer(1, .2*cm))
+
+    story.append(Paragraph(f'Themes ({len(s["themes"])})', h2_s))
+    if s["themes"]:
+        rows = [["Theme", "Version", "Vulns"]] + [
+            [t["slug"], t["version"], str(len(t["vulns"]))] for t in s["themes"]]
+        tbl = Table(rows, colWidths=[9*cm, 3.5*cm, 2*cm])
+        tbl.setStyle(tbl_style())
+        story.append(tbl)
+    else:
+        story.append(Paragraph("No themes found.", meta_s))
+    story.append(Spacer(1, .2*cm))
+
+    story.append(Paragraph("Users", h2_s))
+    story.append(Paragraph(", ".join(s["users"]) if s["users"] else "None found.", body_s))
+    story.append(Spacer(1, .2*cm))
+
+    if s["interesting"]:
+        story.append(Paragraph("Interesting Findings", h2_s))
+        for f in s["interesting"]:
+            story.append(Paragraph(f'• {f.get("to_s", f.get("type",""))}', body_s))
+        story.append(Spacer(1, .2*cm))
+
+    story.append(Paragraph("Raw CLI Output", h2_s))
+    for line in rec.get("cli_output", [])[:150]:
+        if line.strip():
+            safe = line.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+            story.append(Paragraph(safe[:200], code_s))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def _free_port(start: int = 5100) -> int:
+    import socket as _s
+    for port in range(start, start + 500):
+        with _s.socket(_s.AF_INET, _s.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    raise RuntimeError("No free port found in range")
+
+
+if __name__ == "__main__":
+    port = _free_port()
+    print(f"[*] WPScan GUI →  http://0.0.0.0:{port}")
+    socketio.run(app, host="0.0.0.0", port=port, debug=False, allow_unsafe_werkzeug=True)

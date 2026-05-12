@@ -1,0 +1,672 @@
+"use strict";
+
+// ── State ────────────────────────────────────────────────────────────────────
+let _activeScanId = null;
+let _activeBfId   = null;
+let _activeMode   = "quick";
+let _autoScroll   = true;
+let _lineCount    = 0;
+let _diffSel      = [];        // up to 2 scan IDs for compare
+let _chartComp    = null;
+let _chartPlug    = null;
+let _chartTheme   = null;
+
+const CHART_COLORS = {
+  red:    "#da3633", green:  "#3fb950",
+  yellow: "#d29922", cyan:   "#76e3ea",
+  blue:   "#58a6ff", muted:  "#30363d",
+};
+
+// ── Socket.IO ────────────────────────────────────────────────────────────────
+const socket = io({ transports: ["websocket", "polling"] });
+
+socket.on("connect", () => {
+  setBadge("connBadge", "connected", "● Connected");
+  loadHistory();
+  loadScheduleJobs();
+});
+socket.on("disconnect", () => setBadge("connBadge", "disconnected", "● Disconnected"));
+
+socket.on("scan_line", ({ id, line }) => {
+  if (id === _activeScanId) appendLine(line);
+});
+
+socket.on("scan_progress", ({ id, pct, label }) => {
+  if (id !== _activeScanId) return;
+  show("progressWrap", true);
+  const bar = $("progressBar");
+  bar.style.width = pct + "%";
+  bar.setAttribute("aria-valuenow", pct);
+  $("progressLabel").textContent = `${label} — ${pct}%`;
+});
+
+socket.on("scan_status", ({ id, status, msg }) => {
+  if (id !== _activeScanId) return;
+  setStatusBadge(status);
+  if (status === "done") {
+    setStartBtn(false);
+    show("stopBtn", false);
+    showReportCard(id);
+    toast("Scan complete — reports ready", "success");
+    loadHistory();
+    $("progressBar").classList.remove("progress-bar-animated", "progress-bar-striped");
+  } else if (status === "stopped") {
+    setStartBtn(false);
+    show("stopBtn", false);
+    show("progressWrap", false);
+    toast("Scan stopped", "warning");
+    loadHistory();
+  } else if (status === "error") {
+    setStartBtn(false);
+    show("stopBtn", false);
+    show("progressWrap", false);
+    toast("Error: " + (msg || "unknown"), "danger");
+    loadHistory();
+  }
+});
+
+socket.on("scan_chart", (data) => {
+  if (data.id !== _activeScanId) return;
+  renderCharts(data);
+});
+
+socket.on("batch_progress", ({ batch_id, current, total, target }) => {
+  show("batchStatus", true);
+  $("batchLabel").textContent = target.replace(/^https?:\/\//, "");
+  $("batchCount").textContent = `${current}/${total}`;
+  $("batchBar").style.width = Math.round((current / total) * 100) + "%";
+  loadHistory();
+});
+
+socket.on("batch_done", ({ total }) => {
+  $("batchLabel").textContent = `All ${total} scans complete`;
+  $("batchBar").style.width = "100%";
+  $("batchStartBtn").disabled = false;
+  toast(`Batch complete — ${total} scans`, "success");
+  loadHistory();
+});
+
+socket.on("bf_line", ({ id, line }) => {
+  if (id !== _activeBfId) return;
+  const term = $("bfTerminal");
+  const sp = document.createElement("span");
+  sp.className = "tl" + _lineClass(line);
+  sp.textContent = line;
+  term.appendChild(sp);
+  term.scrollTop = term.scrollHeight;
+});
+
+socket.on("bf_status", ({ id, status, msg }) => {
+  if (id !== _activeBfId) return;
+  if (status === "done") {
+    show("bfStopBtn", false);
+    $("bfStartBtn").disabled = false;
+    toast("Brute force complete", "success");
+  } else if (status === "error") {
+    show("bfStopBtn", false);
+    $("bfStartBtn").disabled = false;
+    toast("BF error: " + (msg || ""), "danger");
+  }
+});
+
+socket.on("scheduled_scan_started", ({ scan_id, target }) => {
+  toast(`Scheduled scan started: ${target.replace(/^https?:\/\//, "")}`, "info");
+  loadHistory();
+  loadScheduleJobs();
+});
+
+socket.on("update_started", () => {
+  $("updateTerminal").innerHTML = "";
+  $("updateRunBtn").disabled = true;
+});
+socket.on("update_line", ({ line }) => {
+  const term = $("updateTerminal");
+  const sp   = document.createElement("span");
+  sp.className = "tl";
+  sp.textContent = line;
+  term.appendChild(sp);
+  term.scrollTop = term.scrollHeight;
+});
+socket.on("update_done", ({ exit_code, error }) => {
+  $("updateRunBtn").disabled = false;
+  if (error) {
+    toast("Update failed: " + error, "danger");
+  } else {
+    toast("WPScan DB updated successfully", "success");
+  }
+});
+
+// ── Scan control ─────────────────────────────────────────────────────────────
+function startScan() {
+  const target   = $("targetUrl").value.trim();
+  const apiToken = $("apiToken").value.trim();
+  const opts = {
+    disable_tls:  $("optTls")?.checked      ?? false,
+    force:        $("optForce")?.checked    ?? false,
+    random_agent: $("optRandAgent")?.checked ?? false,
+  };
+
+  if (!target) { toast("Please enter a target URL", "danger"); $("targetUrl").focus(); return; }
+
+  clearTerminal();
+  show("chartCard", false);
+  show("progressWrap", false);
+  $("progressBar").style.width = "0%";
+  $("progressBar").classList.add("progress-bar-animated", "progress-bar-striped");
+
+  fetch("/api/scan/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, mode: _activeMode, api_token: apiToken, opts }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); return; }
+    _activeScanId = data.id;
+    setStartBtn(true);
+    show("stopBtn", true);
+    show("reportCard", false);
+    setStatusBadge("running");
+    $("scanMeta").textContent = `${data.target}  [${data.mode}]`;
+    appendLine(`[*] Scan ID: ${data.id}`);
+    appendLine("");
+    loadHistory();
+  })
+  .catch(e => toast("Error: " + e.message, "danger"));
+}
+
+function stopScan() {
+  if (!_activeScanId) return;
+  fetch(`/api/scan/${_activeScanId}/stop`, { method: "POST" })
+    .then(() => toast("Stop signal sent", "warning"));
+}
+
+// ── Mode selection ───────────────────────────────────────────────────────────
+function selectMode(mode) {
+  _activeMode = mode;
+  document.querySelectorAll(".mode-item").forEach(el =>
+    el.classList.toggle("active", el.dataset.mode === mode));
+}
+
+// ── Terminal ─────────────────────────────────────────────────────────────────
+function _lineClass(line) {
+  if (!line) return " tl-blank";
+  if (/^\[✓\]/.test(line)) return " tl-check";
+  if (/^\[!\]/.test(line) || /\bVulnerabilit/i.test(line) || /\bRCE\b|\bSQLi\b/i.test(line)) return " tl-vuln";
+  if (/^\[\+\]/.test(line)) return " tl-plus";
+  if (/^\[i\]/.test(line)) return " tl-info";
+  if (/^\[\*\]/.test(line)) return " tl-star";
+  if (/^ \| URL:| \| Found By:| \| Version:| \| Location:/.test(line)) return " tl-url";
+  if (/^[\s─_]+$/.test(line)) return " tl-sep";
+  return "";
+}
+
+function appendLine(raw) {
+  const term = $("terminal");
+  const welcome = term.querySelector(".term-welcome");
+  if (welcome) welcome.remove();
+
+  if (raw === "") {
+    const br = document.createElement("span");
+    br.className = "tl tl-blank";
+    term.appendChild(br);
+  } else {
+    const sp = document.createElement("span");
+    sp.className = "tl" + _lineClass(raw);
+    sp.textContent = raw;
+    term.appendChild(sp);
+  }
+
+  _lineCount++;
+  $("lineCount").textContent = `${_lineCount} lines`;
+  if (_autoScroll) term.scrollTop = term.scrollHeight;
+}
+
+function clearTerminal() {
+  $("terminal").innerHTML = "";
+  _lineCount = 0;
+  $("lineCount").textContent = "0 lines";
+}
+
+function copyOutput() {
+  const lines = [...$("terminal").querySelectorAll(".tl")].map(s => s.textContent).join("\n");
+  navigator.clipboard.writeText(lines)
+    .then(() => toast("Copied to clipboard", "success"))
+    .catch(() => toast("Copy failed", "danger"));
+}
+
+function toggleAutoScroll() {
+  _autoScroll = !_autoScroll;
+  $("autoScrollBtn").style.color = _autoScroll ? "var(--accent)" : "";
+  if (_autoScroll) $("terminal").scrollTop = $("terminal").scrollHeight;
+}
+
+// ── Charts ───────────────────────────────────────────────────────────────────
+function renderCharts(data) {
+  show("chartCard", true);
+
+  const chartOpts = (title) => ({
+    responsive: false,
+    plugins: {
+      legend: { labels: { color: "#c9d1d9", font: { size: 10 }, boxWidth: 12 } },
+      tooltip: { bodyColor: "#c9d1d9", backgroundColor: "#21262d" },
+    },
+  });
+
+  const bg = (alpha) => [`rgba(218,54,51,${alpha})`, `rgba(63,185,80,${alpha})`, `rgba(88,166,255,${alpha})`];
+
+  // Components chart
+  const ctx1 = $("chartComponents").getContext("2d");
+  if (_chartComp) _chartComp.destroy();
+  _chartComp = new Chart(ctx1, {
+    type: "doughnut",
+    data: {
+      labels: ["Core", "Plugins", "Themes"],
+      datasets: [{ data: data.vuln_components, backgroundColor: bg(0.8), borderColor: bg(1), borderWidth: 1 }],
+    },
+    options: { ...chartOpts(), cutout: "60%" },
+  });
+
+  // Plugin status
+  const ctx2 = $("chartPlugins").getContext("2d");
+  if (_chartPlug) _chartPlug.destroy();
+  _chartPlug = new Chart(ctx2, {
+    type: "doughnut",
+    data: {
+      labels: ["Vulnerable", "Clean"],
+      datasets: [{ data: data.plugin_status,
+        backgroundColor: [CHART_COLORS.red, CHART_COLORS.green],
+        borderColor: ["#da3633", "#3fb950"], borderWidth: 1 }],
+    },
+    options: { ...chartOpts(), cutout: "60%" },
+  });
+
+  // Theme status
+  const ctx3 = $("chartThemes").getContext("2d");
+  if (_chartTheme) _chartTheme.destroy();
+  _chartTheme = new Chart(ctx3, {
+    type: "doughnut",
+    data: {
+      labels: ["Vulnerable", "Clean"],
+      datasets: [{ data: data.theme_status,
+        backgroundColor: [CHART_COLORS.red, CHART_COLORS.cyan],
+        borderColor: ["#da3633", "#76e3ea"], borderWidth: 1 }],
+    },
+    options: { ...chartOpts(), cutout: "60%" },
+  });
+
+  // Stats
+  const vc = data.total_vulns;
+  const el = $("cstatVulns");
+  el.textContent = vc;
+  el.style.color = vc > 0 ? CHART_COLORS.red : CHART_COLORS.green;
+  $("cstatVersion").textContent = data.wp_version || "–";
+  $("cstatUsers").textContent   = data.users;
+}
+
+// ── History ──────────────────────────────────────────────────────────────────
+function loadHistory() {
+  fetch("/api/history").then(r => r.json()).then(renderHistory).catch(() => {});
+}
+
+function renderHistory(items) {
+  const el = $("historyList");
+  if (!items.length) { el.innerHTML = '<div class="history-empty">No scans yet</div>'; return; }
+
+  el.innerHTML = items.map(item => {
+    const t    = item.target.replace(/^https?:\/\//, "");
+    const time = item.started_at ? item.started_at.slice(11, 19) : "";
+    const isSelA = _diffSel[0] === item.id;
+    const isSelB = _diffSel[1] === item.id;
+    const selClass = isSelA ? " diff-sel-a" : isSelB ? " diff-sel-b" : "";
+    const selMark  = isSelA ? " [A]" : isSelB ? " [B]" : "";
+
+    const repBtns = item.reports_ready
+      ? `<div class="hi-reports">
+           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','json')">JSON</button>
+           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','html')">HTML</button>
+           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','pdf')">PDF</button>
+           <button class="hi-rep-btn hi-rep-diff" onclick="event.stopPropagation();selectForDiff('${item.id}')">⇄ Compare</button>
+         </div>`
+      : "";
+    return `
+      <div class="history-item${selClass}" onclick="restoreFromHistory('${item.id}')">
+        <div class="hi-target">${t}${selMark}</div>
+        <div class="hi-meta">
+          <span class="hi-dot ${item.status}"></span>
+          <span class="hi-mode">${item.mode_label}</span>
+          <span class="hi-time">${time}</span>
+        </div>
+        ${repBtns}
+      </div>`;
+  }).join("");
+}
+
+function restoreFromHistory(id) { _activeScanId = id; }
+
+function histDl(id, fmt) { window.location.href = `/api/reports/${id}/${fmt}`; }
+
+// ── Diff ─────────────────────────────────────────────────────────────────────
+function selectForDiff(id) {
+  if (_diffSel.includes(id)) {
+    _diffSel = _diffSel.filter(x => x !== id);
+  } else {
+    _diffSel.push(id);
+    if (_diffSel.length > 2) _diffSel.shift();
+  }
+  show("clearDiffBtn", _diffSel.length > 0);
+  loadHistory();
+  if (_diffSel.length === 2) runDiff(_diffSel[0], _diffSel[1]);
+}
+
+function clearDiffSel() {
+  _diffSel = [];
+  show("clearDiffBtn", false);
+  loadHistory();
+}
+
+function runDiff(id1, id2) {
+  fetch(`/api/diff/${id1}/${id2}`)
+    .then(r => r.json())
+    .then(d => {
+      const modal = new bootstrap.Modal($("diffModal"));
+      $("diffBody").innerHTML = buildDiffHtml(d);
+      modal.show();
+    })
+    .catch(e => toast("Diff error: " + e.message, "danger"));
+}
+
+function buildDiffHtml(d) {
+  const tag = (cls, txt) => `<span class="diff-tag diff-${cls}">${txt}</span>`;
+  const row = (label, items, cls) =>
+    items.length ? `<div class="diff-row">${tag(cls, cls === "add" ? "+" : "−")} <b>${label}:</b> ${items.join(", ")}</div>` : "";
+
+  const vcDelta = d.vuln_delta;
+  const vcHtml  = vcDelta === 0
+    ? '<span class="text-muted">No change</span>'
+    : vcDelta > 0
+      ? `<span class="diff-tag diff-add">+${vcDelta} new vulnerabilities</span>`
+      : `<span class="diff-tag diff-rem">${vcDelta} vulnerabilities resolved</span>`;
+
+  const wpHtml = d.wp_version.changed
+    ? `<span class="diff-tag diff-rem">${d.wp_version.before}</span> → <span class="diff-tag diff-add">${d.wp_version.after}</span>`
+    : `<span class="text-muted">${d.wp_version.before} (unchanged)</span>`;
+
+  return `
+    <div class="diff-header">
+      <div><b>Scan A:</b> ${d.scan1.target} <span class="text-muted small">${d.scan1.started_at?.slice(0,16)}</span></div>
+      <div><b>Scan B:</b> ${d.scan2.target} <span class="text-muted small">${d.scan2.started_at?.slice(0,16)}</span></div>
+    </div>
+    <div class="diff-section">
+      <div class="diff-section-title">Vulnerability Delta</div>
+      ${vcHtml}
+    </div>
+    <div class="diff-section">
+      <div class="diff-section-title">WordPress Version</div>
+      ${wpHtml}
+    </div>
+    <div class="diff-section">
+      <div class="diff-section-title">Plugins</div>
+      ${row("Added", d.plugins.added, "add") || ""}
+      ${row("Removed", d.plugins.removed, "rem") || ""}
+      ${!d.plugins.added.length && !d.plugins.removed.length ? '<span class="text-muted">No changes</span>' : ""}
+    </div>
+    <div class="diff-section">
+      <div class="diff-section-title">Themes</div>
+      ${row("Added", d.themes.added, "add") || ""}
+      ${row("Removed", d.themes.removed, "rem") || ""}
+      ${!d.themes.added.length && !d.themes.removed.length ? '<span class="text-muted">No changes</span>' : ""}
+    </div>
+    <div class="diff-section">
+      <div class="diff-section-title">Users</div>
+      ${row("Added", d.users.added, "add") || ""}
+      ${row("Removed", d.users.removed, "rem") || ""}
+      ${!d.users.added.length && !d.users.removed.length ? '<span class="text-muted">No changes</span>' : ""}
+    </div>`;
+}
+
+// ── Batch scan ───────────────────────────────────────────────────────────────
+function startBatch() {
+  const targets   = $("batchTargets").value.trim();
+  const mode      = $("batchMode").value;
+  const apiToken  = $("apiToken").value.trim();
+  if (!targets) { toast("Enter at least one target URL", "danger"); return; }
+
+  $("batchStartBtn").disabled = true;
+  $("batchBar").style.width = "0%";
+
+  fetch("/api/scan/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets, mode, api_token: apiToken }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); $("batchStartBtn").disabled = false; return; }
+    show("batchStatus", true);
+    toast(`Batch started — ${data.total} targets`, "success");
+  })
+  .catch(e => { toast(e.message, "danger"); $("batchStartBtn").disabled = false; });
+}
+
+// ── Brute force ───────────────────────────────────────────────────────────────
+function startBruteforce() {
+  const target   = $("bfTarget").value.trim();
+  const usernames = $("bfUsers").value.trim();
+  const wordlist  = $("bfWordlist").value.trim();
+  const apiToken  = $("apiToken").value.trim();
+  if (!target) { toast("Enter target URL", "danger"); return; }
+
+  $("bfTerminal").innerHTML = "";
+  $("bfStartBtn").disabled = true;
+  show("bfStopBtn", true);
+
+  fetch("/api/bruteforce/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, usernames, wordlist, api_token: apiToken }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); $("bfStartBtn").disabled = false; show("bfStopBtn", false); return; }
+    _activeBfId = data.id;
+  })
+  .catch(e => { toast(e.message, "danger"); $("bfStartBtn").disabled = false; show("bfStopBtn", false); });
+}
+
+function stopBruteforce() {
+  if (!_activeBfId) return;
+  fetch(`/api/bruteforce/${_activeBfId}/stop`, { method: "POST" })
+    .then(() => toast("BF stop signal sent", "warning"));
+}
+
+// ── Scheduler ────────────────────────────────────────────────────────────────
+function updateSchedHint() {
+  const type = $("schedType").value;
+  const hints = {
+    once:   "Datetime — e.g. 2026-05-15T03:00",
+    daily:  "Time (HH:MM) — e.g. 03:00",
+    weekly: "Day + Time — e.g. monday 03:00",
+  };
+  $("schedValLabel").textContent = hints[type] || "Value";
+  $("schedVal").placeholder = hints[type] || "";
+}
+
+function addScheduleJob() {
+  const target = $("schedTarget").value.trim();
+  const mode   = $("schedMode").value;
+  const stype  = $("schedType").value;
+  const sval   = $("schedVal").value.trim();
+  const apiToken = $("apiToken").value.trim();
+  if (!target || !sval) { toast("Fill in target and schedule value", "danger"); return; }
+
+  fetch("/api/scheduler/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, mode, stype, sval, api_token: apiToken }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.error) { toast(data.error, "danger"); return; }
+    toast("Job scheduled", "success");
+    loadScheduleJobs();
+    $("schedTarget").value = "";
+    $("schedVal").value    = "";
+  })
+  .catch(e => toast(e.message, "danger"));
+}
+
+function loadScheduleJobs() {
+  fetch("/api/scheduler/jobs")
+    .then(r => r.json())
+    .then(renderSchedJobs)
+    .catch(() => {});
+}
+
+function renderSchedJobs(jobs) {
+  const el = $("schedJobs");
+  if (!jobs.length) { el.innerHTML = '<div class="history-empty">No jobs scheduled</div>'; return; }
+  el.innerHTML = jobs.map(j => {
+    const next = j.next_run ? j.next_run.slice(0, 16).replace("T", " ") : "—";
+    return `
+      <div class="history-item">
+        <div class="hi-target">${j.name}</div>
+        <div class="hi-meta">
+          <span class="hi-mode">Next: ${next}</span>
+          <button class="hi-rep-btn ms-auto" onclick="deleteJob('${j.id}')">
+            <i class="bi bi-trash"></i>
+          </button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function deleteJob(jid) {
+  fetch(`/api/scheduler/jobs/${jid}`, { method: "DELETE" })
+    .then(r => r.json())
+    .then(() => { toast("Job removed", "success"); loadScheduleJobs(); })
+    .catch(e => toast(e.message, "danger"));
+}
+
+// ── DB Update ────────────────────────────────────────────────────────────────
+let _updateModal = null;
+
+function openUpdateModal() {
+  if (!_updateModal) _updateModal = new bootstrap.Modal($("updateModal"));
+  _updateModal.show();
+}
+
+function runUpdate() {
+  fetch("/api/wpscan/update", { method: "POST" })
+    .then(() => toast("Update started…", "info"))
+    .catch(e => toast(e.message, "danger"));
+}
+
+// ── Reports ──────────────────────────────────────────────────────────────────
+function download(fmt) {
+  if (!_activeScanId) return;
+  window.location.href = `/api/reports/${_activeScanId}/${fmt}`;
+}
+
+function showReportCard(scanId) {
+  show("reportCard", true);
+  $("reportMeta").textContent = `Scan ${scanId}`;
+}
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".left-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".left-tab").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      $("tab-" + btn.dataset.tab).classList.add("active");
+    });
+  });
+
+  $("stopBtn")?.addEventListener("click", stopScan);
+  loadToken();
+  loadHistory();
+  loadScheduleJobs();
+  updateSchedHint();
+});
+
+// ── API Token ─────────────────────────────────────────────────────────────────
+const TOKEN_KEY = "wpscan_api_token";
+
+function loadToken() {
+  const saved = localStorage.getItem(TOKEN_KEY) || "";
+  if (saved) { $("apiToken").value = saved; _updateTokenUI(true); }
+}
+function saveToken() {
+  const val = $("apiToken").value.trim();
+  if (val) {
+    localStorage.setItem(TOKEN_KEY, val);
+    _updateTokenUI(true);
+    toast("API token saved", "success");
+  } else {
+    clearToken();
+  }
+}
+function clearToken() {
+  localStorage.removeItem(TOKEN_KEY);
+  $("apiToken").value = "";
+  _updateTokenUI(false);
+  toast("API token cleared", "secondary");
+}
+function onTokenInput() {
+  const val = $("apiToken").value.trim();
+  const btn = $("clearTokenBtn");
+  if (btn) btn.classList.toggle("d-none", !val);
+}
+function _updateTokenUI(has) {
+  $("tokenSavedBadge")?.classList.toggle("d-none", !has);
+  const btn = $("clearTokenBtn");
+  if (btn) btn.classList.toggle("d-none", !has);
+}
+function togglePwd() {
+  const inp = $("apiToken"), ico = $("eyeIcon");
+  if (inp.type === "password") { inp.type = "text";     ico.className = "bi bi-eye-slash"; }
+  else                         { inp.type = "password"; ico.className = "bi bi-eye"; }
+}
+
+// ── UI helpers ────────────────────────────────────────────────────────────────
+function $(id) { return document.getElementById(id); }
+
+function show(id, visible) {
+  const el = $(id);
+  if (el) el.classList.toggle("d-none", !visible);
+}
+
+function setBadge(id, cls, text) {
+  const el = $(id);
+  if (!el) return;
+  el.className = `badge badge-conn ${cls}`;
+  el.textContent = text;
+}
+
+function setStatusBadge(status) {
+  const el = $("statusBadge");
+  if (!el) return;
+  const lbl = { idle:"● Idle", running:"● Running", generating:"● Generating",
+                done:"● Done", stopped:"● Stopped", error:"● Error", starting:"● Starting" };
+  el.className = `badge badge-status ${status}`;
+  el.textContent = lbl[status] || status;
+}
+
+function setStartBtn(scanning) {
+  const btn = $("startBtn");
+  if (!btn) return;
+  btn.disabled = scanning;
+  btn.innerHTML = scanning
+    ? '<span class="spinner-border spinner-border-sm me-1"></span> Scanning…'
+    : '<i class="bi bi-play-fill me-1"></i> Start Scan';
+}
+
+function toast(msg, type = "secondary") {
+  const el = $("mainToast"), msgEl = $("toastMsg");
+  if (!el || !msgEl) return;
+  el.className = `toast align-items-center text-white border-0 bg-${type}`;
+  msgEl.textContent = msg;
+  bootstrap.Toast.getOrCreateInstance(el, { delay: 3000 }).show();
+}

@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WPScan GUI</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+<!-- ── Navbar ── -->
+<nav class="app-nav">
+  <!-- Left: logo + branding -->
+  <div class="nav-brand">
+    <svg class="brand-logo" viewBox="0 0 40 40" width="34" height="34">
+      <circle cx="20" cy="20" r="18" fill="none" stroke="#58a6ff" stroke-width="1.5"/>
+      <circle cx="20" cy="20" r="12" fill="none" stroke="#79c0ff" stroke-width="1"/>
+      <circle cx="20" cy="20" r="3" fill="#58a6ff"/>
+      <line x1="20" y1="2" x2="20" y2="8" stroke="#58a6ff" stroke-width="1.5"/>
+      <line x1="20" y1="32" x2="20" y2="38" stroke="#58a6ff" stroke-width="1.5"/>
+      <line x1="2" y1="20" x2="8" y2="20" stroke="#58a6ff" stroke-width="1.5"/>
+      <line x1="32" y1="20" x2="38" y2="20" stroke="#58a6ff" stroke-width="1.5"/>
+      <line x1="20" y1="8" x2="28" y2="16" stroke="#f85149" stroke-width="2" stroke-linecap="round">
+        <animateTransform attributeName="transform" type="rotate"
+          from="0 20 20" to="360 20 20" dur="3s" repeatCount="indefinite"/>
+      </line>
+    </svg>
+    <div class="brand-text">
+      <span class="brand-name">WPScan <span class="brand-gui">GUI</span></span>
+      <span class="brand-sub">
+        <span class="brand-author">Készítette Mocsári Richárd</span>
+        <span class="brand-mrx">Made by MRX</span>
+      </span>
+    </div>
+  </div>
+
+  <!-- Right: controls -->
+  <div class="nav-controls">
+    <button class="btn btn-nav" id="updateDbBtn" onclick="openUpdateModal()" title="Update WPScan DB">
+      <i class="bi bi-arrow-repeat"></i> Update DB
+    </button>
+    <span id="connBadge" class="badge badge-conn disconnected"><i class="bi bi-circle-fill me-1" style="font-size:.5rem"></i>Connecting…</span>
+    <span id="statusBadge" class="badge badge-status idle">● Idle</span>
+    <button id="stopBtn" class="btn btn-sm btn-outline-danger d-none">
+      <i class="bi bi-stop-fill"></i> Stop
+    </button>
+  </div>
+</nav>
+
+<!-- ── Main grid ── -->
+<div class="main-grid">
+
+  <!-- ── Left panel ── -->
+  <aside class="left-panel">
+
+    <!-- Tabs -->
+    <ul class="nav left-tabs" id="leftTabs">
+      <li class="nav-item"><button class="left-tab active" data-tab="scan"><i class="bi bi-crosshair me-1"></i>Scan</button></li>
+      <li class="nav-item"><button class="left-tab" data-tab="batch"><i class="bi bi-list-ul me-1"></i>Batch</button></li>
+      <li class="nav-item"><button class="left-tab" data-tab="bf"><i class="bi bi-key me-1"></i>Brute</button></li>
+      <li class="nav-item"><button class="left-tab" data-tab="sched"><i class="bi bi-clock me-1"></i>Schedule</button></li>
+    </ul>
+
+    <!-- ── Tab: Scan ── -->
+    <div id="tab-scan" class="tab-pane active">
+      <div class="panel-card">
+        <div class="panel-header"><i class="bi bi-gear me-2"></i>Target Configuration</div>
+        <div class="panel-body">
+
+          <div class="mb-3">
+            <label class="form-label">Target URL</label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-globe2"></i></span>
+              <input id="targetUrl" type="text" class="form-control fc-dark"
+                     placeholder="https://example.com" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label">Scan Mode</label>
+            <div class="mode-list" id="modeList">
+              {% for mid, m in modes.items() %}
+              <div class="mode-item {% if mid == 'quick' %}active{% endif %}"
+                   data-mode="{{ mid }}" onclick="selectMode('{{ mid }}')">
+                <div class="mode-icon text-{{ m.color }}"><i class="bi {{ m.icon }}"></i></div>
+                <div class="mode-text">
+                  <div class="mode-name">{{ m.label }}</div>
+                  <div class="mode-desc">{{ m.desc }}</div>
+                </div>
+                <div class="mode-check"><i class="bi bi-check-circle-fill"></i></div>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label d-flex justify-content-between align-items-center">
+              <span>WPScan API Token</span>
+              <span id="tokenSavedBadge" class="token-saved-badge d-none"><i class="bi bi-check-circle-fill"></i> Saved</span>
+            </label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-key"></i></span>
+              <input id="apiToken" type="password" class="form-control fc-dark"
+                     placeholder="Paste your WPScan API token"
+                     oninput="onTokenInput()" onchange="saveToken()">
+              <button class="btn btn-outline-secondary btn-icon" onclick="togglePwd()" title="Show/hide">
+                <i class="bi bi-eye" id="eyeIcon"></i>
+              </button>
+              <button class="btn btn-outline-secondary btn-icon d-none" id="clearTokenBtn"
+                      onclick="clearToken()" title="Clear saved token">
+                <i class="bi bi-x-lg"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Advanced options -->
+          <div class="mb-3">
+            <button class="btn btn-adv-toggle w-100" type="button"
+                    data-bs-toggle="collapse" data-bs-target="#advOpts" aria-expanded="false">
+              <i class="bi bi-sliders me-1"></i> Advanced Options
+              <i class="bi bi-chevron-down ms-auto adv-chevron"></i>
+            </button>
+            <div class="collapse" id="advOpts">
+              <div class="adv-body">
+                <div class="adv-check">
+                  <input class="form-check-input" type="checkbox" id="optTls">
+                  <label class="form-check-label" for="optTls">
+                    Ignore TLS/SSL errors <span class="adv-hint">Self-signed / expired certs</span>
+                  </label>
+                </div>
+                <div class="adv-check">
+                  <input class="form-check-input" type="checkbox" id="optForce">
+                  <label class="form-check-label" for="optForce">
+                    Force scan <span class="adv-hint">Skip WordPress detection check</span>
+                  </label>
+                </div>
+                <div class="adv-check">
+                  <input class="form-check-input" type="checkbox" id="optRandAgent">
+                  <label class="form-check-label" for="optRandAgent">
+                    Random User-Agent <span class="adv-hint">Rotate browser fingerprint</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button id="startBtn" class="btn btn-start w-100" onclick="startScan()">
+            <i class="bi bi-play-fill me-1"></i> Start Scan
+          </button>
+        </div>
+      </div>
+
+      <!-- History -->
+      <div class="panel-card mt-3">
+        <div class="panel-header d-flex justify-content-between align-items-center">
+          <span><i class="bi bi-clock-history me-2"></i>Scan History</span>
+          <div class="d-flex gap-1">
+            <button class="btn btn-xs btn-outline-secondary" onclick="clearDiffSel()" title="Clear compare selection" id="clearDiffBtn" style="display:none">
+              <i class="bi bi-x"></i> Compare
+            </button>
+            <button class="btn btn-xs btn-outline-secondary" onclick="loadHistory()">
+              <i class="bi bi-arrow-clockwise"></i>
+            </button>
+          </div>
+        </div>
+        <div id="historyList" class="history-list">
+          <div class="history-empty">No scans yet</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Tab: Batch ── -->
+    <div id="tab-batch" class="tab-pane">
+      <div class="panel-card">
+        <div class="panel-header"><i class="bi bi-list-ul me-2"></i>Batch Scan</div>
+        <div class="panel-body">
+          <div class="mb-3">
+            <label class="form-label">Target URLs <span class="text-muted small">(one per line)</span></label>
+            <textarea id="batchTargets" class="form-control fc-dark" rows="6"
+                      placeholder="https://site1.com&#10;https://site2.com&#10;https://site3.com"></textarea>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Scan Mode</label>
+            <select id="batchMode" class="form-select fc-dark">
+              {% for mid, m in modes.items() %}
+              <option value="{{ mid }}">{{ m.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <button class="btn btn-start w-100" id="batchStartBtn" onclick="startBatch()">
+            <i class="bi bi-play-fill me-1"></i> Start Batch
+          </button>
+          <div id="batchStatus" class="batch-status mt-3 d-none">
+            <div class="d-flex justify-content-between mb-1">
+              <span id="batchLabel" class="small text-muted">Scanning…</span>
+              <span id="batchCount" class="small text-muted">0/0</span>
+            </div>
+            <div class="progress batch-prog">
+              <div id="batchBar" class="progress-bar" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Tab: Brute Force ── -->
+    <div id="tab-bf" class="tab-pane">
+      <div class="panel-card">
+        <div class="panel-header"><i class="bi bi-key me-2"></i>Password Brute Force</div>
+        <div class="panel-body">
+          <div class="mb-2">
+            <label class="form-label">Target URL</label>
+            <input id="bfTarget" type="text" class="form-control fc-dark" placeholder="https://example.com">
+          </div>
+          <div class="mb-2">
+            <label class="form-label">Usernames <span class="text-muted small">(comma separated, or leave empty for auto-detect)</span></label>
+            <input id="bfUsers" type="text" class="form-control fc-dark" placeholder="admin,user1">
+          </div>
+          <div class="mb-2">
+            <label class="form-label">Wordlist path</label>
+            <input id="bfWordlist" type="text" class="form-control fc-dark"
+                   value="/usr/share/wordlists/rockyou.txt">
+          </div>
+          <div class="d-flex gap-2">
+            <button class="btn btn-start flex-fill" id="bfStartBtn" onclick="startBruteforce()">
+              <i class="bi bi-play-fill me-1"></i> Start
+            </button>
+            <button class="btn btn-outline-danger d-none" id="bfStopBtn" onclick="stopBruteforce()">
+              <i class="bi bi-stop-fill"></i>
+            </button>
+          </div>
+          <div id="bfTerminal" class="bf-terminal mt-2"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Tab: Schedule ── -->
+    <div id="tab-sched" class="tab-pane">
+      <div class="panel-card">
+        <div class="panel-header"><i class="bi bi-clock me-2"></i>Scheduled Scans</div>
+        <div class="panel-body">
+          <div class="mb-2">
+            <label class="form-label">Target URL</label>
+            <input id="schedTarget" type="text" class="form-control fc-dark" placeholder="https://example.com">
+          </div>
+          <div class="mb-2">
+            <label class="form-label">Mode</label>
+            <select id="schedMode" class="form-select fc-dark">
+              {% for mid, m in modes.items() %}
+              <option value="{{ mid }}">{{ m.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="mb-2">
+            <label class="form-label">Schedule type</label>
+            <select id="schedType" class="form-select fc-dark" onchange="updateSchedHint()">
+              <option value="once">Once (specific datetime)</option>
+              <option value="daily">Daily (HH:MM)</option>
+              <option value="weekly">Weekly (DAY HH:MM)</option>
+            </select>
+          </div>
+          <div class="mb-2">
+            <label class="form-label" id="schedValLabel">Datetime (YYYY-MM-DDTHH:MM)</label>
+            <input id="schedVal" type="text" class="form-control fc-dark" placeholder="2026-05-15T03:00">
+          </div>
+          <button class="btn btn-start w-100" onclick="addScheduleJob()">
+            <i class="bi bi-plus-circle me-1"></i> Add Job
+          </button>
+        </div>
+      </div>
+      <div class="panel-card mt-3">
+        <div class="panel-header d-flex justify-content-between">
+          <span><i class="bi bi-list-check me-2"></i>Scheduled Jobs</span>
+          <button class="btn btn-xs btn-outline-secondary" onclick="loadScheduleJobs()">
+            <i class="bi bi-arrow-clockwise"></i>
+          </button>
+        </div>
+        <div id="schedJobs" class="sched-list">
+          <div class="history-empty">No jobs scheduled</div>
+        </div>
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- ── Right panel ── -->
+  <main class="right-panel">
+
+    <!-- Terminal -->
+    <div class="panel-card terminal-card">
+      <div class="panel-header d-flex justify-content-between align-items-center">
+        <span>
+          <i class="bi bi-terminal me-2"></i>Live Output
+          <span id="scanMeta" class="text-muted small ms-2"></span>
+        </span>
+        <div class="d-flex gap-2 align-items-center">
+          <span id="lineCount" class="text-muted small me-1">0 lines</span>
+          <button class="btn btn-xs btn-outline-secondary" id="autoScrollBtn"
+                  onclick="toggleAutoScroll()" title="Auto-scroll">
+            <i class="bi bi-arrow-down-circle"></i>
+          </button>
+          <button class="btn btn-xs btn-outline-secondary" onclick="copyOutput()" title="Copy">
+            <i class="bi bi-clipboard"></i>
+          </button>
+          <button class="btn btn-xs btn-outline-secondary" onclick="clearTerminal()" title="Clear">
+            <i class="bi bi-trash"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Progress bar -->
+      <div id="progressWrap" class="progress-wrap d-none">
+        <div class="progress scan-progress">
+          <div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>
+        </div>
+        <span id="progressLabel" class="progress-label">Starting…</span>
+      </div>
+
+      <div id="terminal" class="terminal">
+        <div class="term-welcome">
+<pre class="wp-art">
+  __          _______   _____
+  \ \        / /  __ \ / ____|
+   \ \  /\  / /| |__) | (___   ___  __ _ _ __
+    \ \/  \/ / |  ___/ \___ \ / __|/ _' | '_ \
+     \  /\  /  | |     ____) | (__| (_| | | | |
+      \/  \/   |_|    |_____/ \___|\__,_|_| |_|
+</pre>
+          <p class="term-hint">Enter a target URL and select a scan mode to begin.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Charts -->
+    <div id="chartCard" class="panel-card mt-2 d-none">
+      <div class="panel-header"><i class="bi bi-bar-chart-line me-2"></i>Vulnerability Dashboard</div>
+      <div class="panel-body chart-grid">
+        <div class="chart-box">
+          <div class="chart-title">By Component</div>
+          <canvas id="chartComponents" width="160" height="160"></canvas>
+        </div>
+        <div class="chart-box">
+          <div class="chart-title">Plugin Status</div>
+          <canvas id="chartPlugins" width="160" height="160"></canvas>
+        </div>
+        <div class="chart-box">
+          <div class="chart-title">Theme Status</div>
+          <canvas id="chartThemes" width="160" height="160"></canvas>
+        </div>
+        <div class="chart-box chart-stats">
+          <div class="cstat"><span id="cstatVulns" class="cstat-val">0</span><span class="cstat-lbl">Total Vulns</span></div>
+          <div class="cstat"><span id="cstatVersion" class="cstat-val" style="font-size:1rem">–</span><span class="cstat-lbl">WP Version</span></div>
+          <div class="cstat"><span id="cstatUsers" class="cstat-val">0</span><span class="cstat-lbl">Users Found</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reports -->
+    <div id="reportCard" class="panel-card mt-2 d-none">
+      <div class="panel-header">
+        <i class="bi bi-file-earmark-bar-graph me-2"></i>Reports
+        <span id="reportMeta" class="text-muted small ms-2"></span>
+      </div>
+      <div class="panel-body">
+        <div class="report-btns">
+          <button class="btn btn-report btn-json" onclick="download('json')">
+            <i class="bi bi-filetype-json"></i>
+            <span class="btn-report-label">JSON</span>
+            <span class="btn-report-sub">Structured data</span>
+          </button>
+          <button class="btn btn-report btn-html" onclick="download('html')">
+            <i class="bi bi-filetype-html"></i>
+            <span class="btn-report-label">HTML</span>
+            <span class="btn-report-sub">Web report</span>
+          </button>
+          <button class="btn btn-report btn-pdf" onclick="download('pdf')">
+            <i class="bi bi-filetype-pdf"></i>
+            <span class="btn-report-label">PDF</span>
+            <span class="btn-report-sub">Printable report</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<!-- ── DB Update modal ── -->
+<div class="modal fade" id="updateModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content modal-dark">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-repeat me-2"></i>Update WPScan Database</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body p-0">
+        <div id="updateTerminal" class="update-terminal"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="updateRunBtn" class="btn btn-start" onclick="runUpdate()">
+          <i class="bi bi-arrow-repeat me-1"></i> Run Update
+        </button>
+        <button class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Diff modal ── -->
+<div class="modal fade" id="diffModal" tabindex="-1">
+  <div class="modal-dialog modal-xl">
+    <div class="modal-content modal-dark">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-left-right me-2"></i>Scan Comparison</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="diffBody">
+        <div class="text-muted text-center py-4">Select two completed scans from history to compare.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toastWrap" aria-live="polite" class="position-fixed bottom-0 end-0 p-3" style="z-index:9999">
+  <div id="mainToast" class="toast align-items-center text-white border-0" role="alert">
+    <div class="d-flex">
+      <div class="toast-body" id="toastMsg"></div>
+      <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>
