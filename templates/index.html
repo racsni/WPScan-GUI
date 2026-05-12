@@ -539,7 +539,19 @@
         <div class="esb-item clean"><span id="esbClean">0</span><span>Not Exploitable</span></div>
         <div class="esb-item total"><span id="esbTotal">0</span><span>Total</span></div>
       </div>
-      <div id="exploitTerminal" class="wp-terminal"></div>
+      <div id="exploitFilterBar" class="exploit-filter-bar d-none">
+        <span class="exploit-filter-label">Filter:</span>
+        <button class="exploit-filter-btn active" onclick="exploitFilter(this,'all')">All <span class="exploit-filter-count" id="efAll">0</span></button>
+        <button class="exploit-filter-btn" onclick="exploitFilter(this,'confirmed')">Confirmed <span class="exploit-filter-count" id="efConfirmed">0</span></button>
+        <button class="exploit-filter-btn" onclick="exploitFilter(this,'potential')">Potential <span class="exploit-filter-count" id="efPotential">0</span></button>
+        <button class="exploit-filter-btn" onclick="exploitFilter(this,'clean')">Not Exploitable <span class="exploit-filter-count" id="efClean">0</span></button>
+      </div>
+      <div class="exploit-terminal-wrap">
+        <button class="exploit-terminal-toggle" id="exploitTermToggle" onclick="toggleExploitTerminal()">
+          <i class="bi bi-chevron-up" id="exploitTermIcon"></i> Log
+        </button>
+        <div id="exploitTerminal" class="wp-terminal"></div>
+      </div>
       <div id="exploitResults" class="exploit-results"></div>
     </div>
 

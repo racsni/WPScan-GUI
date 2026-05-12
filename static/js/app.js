@@ -702,6 +702,11 @@ socket.on("exploit_status", ({ id, status }) => {
     show("exploitStopBtn", false);
     show("exploitPdfBtn", true);
     show("exploitHtmlBtn", true);
+    // Collapse terminal so results are front and centre
+    const term = $("exploitTerminal");
+    const icon = $("exploitTermIcon");
+    if (term) term.classList.add("d-none");
+    if (icon) icon.className = "bi bi-chevron-down";
     if (status === "done") toast("Exploit Engine complete", "success");
   }
 });
@@ -714,9 +719,19 @@ function runExploitEngine() {
   show("exploitCard", true);
   $("exploitTerminal").innerHTML = "";
   $("exploitResults").innerHTML  = "";
+  if ($("exploitResults")) $("exploitResults").removeAttribute("data-filter");
   show("exploitSummaryBar", false);
+  show("exploitFilterBar", false);
   show("exploitPdfBtn", false);
   show("exploitHtmlBtn", false);
+  // Re-expand terminal for the new run
+  const _t = $("exploitTerminal"), _i = $("exploitTermIcon");
+  if (_t) _t.classList.remove("d-none");
+  if (_i) _i.className = "bi bi-chevron-up";
+  // Reset filter buttons
+  document.querySelectorAll(".exploit-filter-btn").forEach((b, i) => {
+    b.className = "exploit-filter-btn" + (i === 0 ? " active" : "");
+  });
   $("exploitRunBtn").disabled = true;
   show("exploitStopBtn", true);
 
@@ -758,7 +773,29 @@ function stopExploit() {
 function clearExploitOutput() {
   $("exploitTerminal").innerHTML = "";
   $("exploitResults").innerHTML  = "";
+  if ($("exploitResults")) $("exploitResults").removeAttribute("data-filter");
   show("exploitSummaryBar", false);
+  show("exploitFilterBar", false);
+  const term = $("exploitTerminal"), icon = $("exploitTermIcon");
+  if (term) term.classList.remove("d-none");
+  if (icon) icon.className = "bi bi-chevron-up";
+}
+
+function exploitFilter(btn, filter) {
+  const results = $("exploitResults");
+  if (results) results.dataset.filter = filter === "all" ? "" : filter;
+  document.querySelectorAll(".exploit-filter-btn").forEach(b => {
+    b.className = "exploit-filter-btn";
+  });
+  btn.className = "exploit-filter-btn active" + (filter !== "all" ? ` act-${filter}` : "");
+}
+
+function toggleExploitTerminal() {
+  const term = $("exploitTerminal");
+  const icon = $("exploitTermIcon");
+  if (!term) return;
+  const hidden = term.classList.toggle("d-none");
+  if (icon) icon.className = hidden ? "bi bi-chevron-down" : "bi bi-chevron-up";
 }
 
 function downloadExploitPdf() {
@@ -773,10 +810,37 @@ function downloadExploitHtml() {
 
 function _updateExploitSummary(data) {
   show("exploitSummaryBar", true);
-  $("esbConfirmed").textContent = data.confirmed  || 0;
-  $("esbPotential").textContent = data.potential  || 0;
-  $("esbClean").textContent     = data.not_exploitable || 0;
-  $("esbTotal").textContent     = data.total      || 0;
+  show("exploitFilterBar", true);
+  const c = data.confirmed       || 0;
+  const p = data.potential       || 0;
+  const n = data.not_exploitable || 0;
+  const t = data.total           || 0;
+  _animCount("esbConfirmed", c);
+  _animCount("esbPotential", p);
+  _animCount("esbClean",     n);
+  _animCount("esbTotal",     t);
+  const fc = $("efConfirmed"); if (fc) fc.textContent = c;
+  const fp = $("efPotential"); if (fp) fp.textContent = p;
+  const fn = $("efClean");     if (fn) fn.textContent = n;
+  const fa = $("efAll");       if (fa) fa.textContent = t;
+  const esbc = document.querySelector(".esb-item.confirmed");
+  const esbp = document.querySelector(".esb-item.potential");
+  if (esbc) esbc.classList.toggle("has-findings", c > 0);
+  if (esbp) esbp.classList.toggle("has-findings", p > 0);
+}
+
+function _animCount(id, target) {
+  const el = $(id);
+  if (!el) return;
+  const cur = parseInt(el.textContent) || 0;
+  if (cur === target) return;
+  let n = cur;
+  const step = Math.max(1, Math.ceil(Math.abs(target - cur) / 18));
+  const iv = setInterval(() => {
+    n = n < target ? Math.min(n + step, target) : Math.max(n - step, target);
+    el.textContent = n;
+    if (n === target) clearInterval(iv);
+  }, 28);
 }
 
 function appendExploitResult(data) {
@@ -786,8 +850,8 @@ function appendExploitResult(data) {
 
   const status  = data.status || "UNKNOWN";
   const sev     = (data.severity || "").toLowerCase();
-  const cve     = data.cve ? `<span class="exploit-cve">${data.cve}</span>` : "";
-  const plug    = data.plugin ? `<span class="exploit-plugin">${data.plugin}</span>` : "";
+  const cve     = data.cve ? `<span class="exploit-cve">${_esc(data.cve)}</span>` : "";
+  const plug    = data.plugin ? `<span class="exploit-plugin">${_esc(data.plugin)}</span>` : "";
 
   const statusClass = {
     CONFIRMED:      "exploit-confirmed",
@@ -813,8 +877,14 @@ function appendExploitResult(data) {
     ? `<div class="exploit-fix"><i class="bi bi-wrench me-1"></i>${_esc(data.fix)}</div>`
     : "";
 
+  const hasBody = !!(data.evidence || data.hint || data.fix);
+  const chevron = hasBody ? `<i class="bi bi-chevron-down exploit-collapse-icon"></i>` : "";
+
   const card = document.createElement("div");
   card.className = `exploit-card ${statusClass}`;
+  card.dataset.status = status;
+  if (status === "NOT_EXPLOITABLE") card.classList.add("collapsed");
+
   card.innerHTML = `
     <div class="exploit-card-header">
       <span class="exploit-status-icon">${statusIcon}</span>
@@ -822,12 +892,22 @@ function appendExploitResult(data) {
       <div class="exploit-badges">
         ${cve}${plug}
         <span class="exploit-sev sev-${sev}">${data.severity || ""}</span>
-        <span class="exploit-status-lbl">${status}</span>
+        <span class="exploit-status-lbl">${status.replace("_", " ")}</span>
       </div>
+      ${chevron}
     </div>
     ${evidHtml}${hintHtml}${fixHtml}`;
+
+  if (hasBody) {
+    card.querySelector(".exploit-card-header").addEventListener("click", () => {
+      card.classList.toggle("collapsed");
+    });
+  }
+
   el.appendChild(card);
-  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (status !== "NOT_EXPLOITABLE") {
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 }
 
 function _esc(str) {
