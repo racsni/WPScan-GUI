@@ -922,33 +922,74 @@ def _wp_run_all(job_id, tools, target, opts):
     socketio.emit("wp_line", {"id": job_id, "line": "\n[✓] WP Tools scan complete"})
 
 
+def _parse_targets(data):
+    """Extract and normalise target list from request data."""
+    raw = data.get("targets") or []
+    if not raw:
+        t = (data.get("target") or "").strip()
+        if t: raw = [t]
+    result = []
+    for t in raw:
+        t = t.strip()
+        if not t: continue
+        if not t.startswith(("http://", "https://")):
+            t = "https://" + t
+        result.append(t)
+    return result
+
+
+def _wp_run_all_targets(job_id, tools, targets, opts):
+    rec = _wp_jobs[job_id]
+    emit = _wp_emit(job_id)
+    for i, target in enumerate(targets):
+        if rec["stop_event"].is_set():
+            break
+        if len(targets) > 1:
+            emit("line", "")
+            emit("line", "═" * 58)
+            emit("line", f"  TARGET {i+1}/{len(targets)}: {target}")
+            emit("line", "═" * 58)
+        _wp_run_all(job_id, tools, target, opts)
+
+
+def _wp_run_one_targets(job_id, tool_key, targets, opts):
+    rec = _wp_jobs[job_id]
+    for i, target in enumerate(targets):
+        if rec["stop_event"].is_set():
+            break
+        if len(targets) > 1:
+            emit = _wp_emit(job_id)
+            emit("line", "")
+            emit("line", "═" * 58)
+            emit("line", f"  TARGET {i+1}/{len(targets)}: {target}")
+            emit("line", "═" * 58)
+        _wp_run_tool(job_id, tool_key, target, opts, emit_done=(i == len(targets) - 1))
+
+
 @app.route("/api/wp/run", methods=["POST"])
 def wp_run():
-    data      = request.get_json(force=True) or {}
-    target    = (data.get("target") or "").strip()
-    tools     = data.get("tools") or list(wp_tools.TOOLS.keys())
-    opts      = data.get("opts") or {}
+    data    = request.get_json(force=True) or {}
+    targets = _parse_targets(data)
+    tools   = data.get("tools") or list(wp_tools.TOOLS.keys())
+    opts    = data.get("opts") or {}
 
-    if not target:
+    if not targets:
         return jsonify({"error": "Target required"}), 400
-    if not target.startswith(("http://", "https://")):
-        target = "https://" + target
-
     invalid = [t for t in tools if t not in wp_tools.TOOLS]
     if invalid:
         return jsonify({"error": f"Unknown tool(s): {invalid}"}), 400
 
     job_id = uuid.uuid4().hex[:8]
     _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running",
-                        "target": target, "results": []}
+                        "target": targets[0], "results": []}
 
     threading.Thread(
-        target=_wp_run_all,
-        args=(job_id, tools, target, opts),
+        target=_wp_run_all_targets,
+        args=(job_id, tools, targets, opts),
         daemon=True,
     ).start()
 
-    return jsonify({"id": job_id, "target": target, "tools": tools})
+    return jsonify({"id": job_id, "targets": targets, "target": targets[0], "tools": tools})
 
 
 @app.route("/api/wp/run/<tool_key>", methods=["POST"])
@@ -956,26 +997,24 @@ def wp_run_one(tool_key):
     if tool_key not in wp_tools.TOOLS:
         return jsonify({"error": "Unknown tool"}), 404
 
-    data   = request.get_json(force=True) or {}
-    target = (data.get("target") or "").strip()
-    opts   = data.get("opts") or {}
+    data    = request.get_json(force=True) or {}
+    targets = _parse_targets(data)
+    opts    = data.get("opts") or {}
 
-    if not target:
+    if not targets:
         return jsonify({"error": "Target required"}), 400
-    if not target.startswith(("http://", "https://")):
-        target = "https://" + target
 
     job_id = uuid.uuid4().hex[:8]
     _wp_jobs[job_id] = {"stop_event": threading.Event(), "status": "running",
-                        "target": target, "results": []}
+                        "target": targets[0], "results": []}
 
     threading.Thread(
-        target=_wp_run_tool,
-        args=(job_id, tool_key, target, opts),
+        target=_wp_run_one_targets,
+        args=(job_id, tool_key, targets, opts),
         daemon=True,
     ).start()
 
-    return jsonify({"id": job_id, "target": target, "tool": tool_key})
+    return jsonify({"id": job_id, "targets": targets, "target": targets[0], "tool": tool_key})
 
 
 @app.route("/api/wp/stop/<job_id>", methods=["POST"])
@@ -1181,17 +1220,26 @@ def _wp_pdf_report(target: str, results: list) -> bytes:
 
 @app.route("/api/exploit/run", methods=["POST"])
 def api_exploit_run():
-    data      = request.get_json(force=True) or {}
-    target    = (data.get("target") or "").strip()
-    scan_id   = (data.get("scan_id") or "").strip()
-    opts      = data.get("opts") or {}
+    data    = request.get_json(force=True) or {}
+    scan_id = (data.get("scan_id") or "").strip()
+    opts    = data.get("opts") or {}
 
-    if not target:
-        return jsonify({"error": "Target required"}), 400
-    if not target.startswith(("http://", "https://")):
-        target = "https://" + target
+    # Accept targets list or single target (backwards compat)
+    raw = data.get("targets") or []
+    if not raw:
+        t = (data.get("target") or "").strip()
+        if t: raw = [t]
+    targets = []
+    for t in raw:
+        t = t.strip()
+        if not t: continue
+        if not t.startswith(("http://", "https://")):
+            t = "https://" + t
+        targets.append(t)
 
-    # Load WPScan JSON if scan_id given
+    if not targets:
+        return jsonify({"error": "At least one target required"}), 400
+
     wpscan_json = None
     if scan_id and scan_id in _scans:
         wpscan_json = _scans[scan_id].get("json_data")
@@ -1199,22 +1247,36 @@ def api_exploit_run():
     job_id = uuid.uuid4().hex[:8]
     _exploit_jobs[job_id] = {
         "stop_event": threading.Event(),
-        "target":     target,
+        "targets":    targets,
+        "target":     targets[0],
         "results":    [],
     }
+
+    current = {"url": targets[0]}
 
     def _emit(kind, payload):
         if kind == "line":
             socketio.emit("exploit_line", {"id": job_id, "line": payload})
         elif kind == "result":
-            socketio.emit("exploit_result", {"id": job_id, **payload})
-            _exploit_jobs[job_id]["results"].append(payload)
+            full = {**payload, "target": current["url"]}
+            socketio.emit("exploit_result", {"id": job_id, **full})
+            _exploit_jobs[job_id]["results"].append(full)
 
     def _run():
         try:
-            exploit_engine.run_exploit_engine(target, wpscan_json,
-                                              _exploit_jobs[job_id]["stop_event"],
-                                              _emit, opts)
+            for i, tgt in enumerate(targets):
+                if _exploit_jobs[job_id]["stop_event"].is_set():
+                    break
+                current["url"] = tgt
+                if len(targets) > 1:
+                    _emit("line", "")
+                    _emit("line", "═" * 58)
+                    _emit("line", f"  TARGET {i+1}/{len(targets)}: {tgt}")
+                    _emit("line", "═" * 58)
+                exploit_engine.run_exploit_engine(
+                    tgt, wpscan_json,
+                    _exploit_jobs[job_id]["stop_event"],
+                    _emit, opts)
             status = "stopped" if _exploit_jobs[job_id]["stop_event"].is_set() else "done"
         except Exception as exc:
             _emit("line", f"[!] Engine error: {exc}")
@@ -1222,7 +1284,7 @@ def api_exploit_run():
         socketio.emit("exploit_status", {"id": job_id, "status": status})
 
     threading.Thread(target=_run, daemon=True).start()
-    return jsonify({"id": job_id, "target": target})
+    return jsonify({"id": job_id, "targets": targets, "target": targets[0]})
 
 
 @app.route("/api/exploit/<job_id>/stop", methods=["POST"])

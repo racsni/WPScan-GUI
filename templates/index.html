@@ -73,11 +73,26 @@
         <div class="panel-body">
 
           <div class="mb-3">
-            <label class="form-label">Target URL</label>
+            <label class="form-label d-flex justify-content-between align-items-center">
+              <span>Target URL</span>
+              <span class="url-count-badge d-none" id="targetUrl-count">0 URL</span>
+            </label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="targetUrl" type="text" class="form-control fc-dark"
                      placeholder="https://example.com" autocomplete="off">
+              <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('targetUrl')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
+            </div>
+            <div class="url-list-panel d-none" id="targetUrl-list">
+              <textarea class="form-control url-list-ta" id="targetUrl-ta" rows="4"
+                placeholder="https://site1.com&#10;https://site2.com&#10;https://site3.com"
+                oninput="urlListUpdate('targetUrl')"></textarea>
+              <div class="url-list-toolbar">
+                <span class="url-count-badge" id="targetUrl-ta-count">0 URL</span>
+                <label class="btn btn-outline-secondary"><i class="bi bi-file-earmark-text me-1"></i>Fájl<input type="file" accept=".txt,.csv" class="d-none" onchange="urlListFromFile(this,'targetUrl')"></label>
+                <button class="btn btn-outline-danger" onclick="urlListClear('targetUrl')"><i class="bi bi-trash me-1"></i>Törlés</button>
+                <button class="btn btn-outline-secondary" onclick="toggleUrlList('targetUrl')"><i class="bi bi-x-lg"></i></button>
+              </div>
             </div>
           </div>
 
@@ -220,8 +235,25 @@
         <div class="panel-header"><i class="bi bi-key me-2"></i>Password Brute Force</div>
         <div class="panel-body">
           <div class="mb-2">
-            <label class="form-label">Target URL</label>
-            <input id="bfTarget" type="text" class="form-control fc-dark" placeholder="https://example.com">
+            <label class="form-label d-flex justify-content-between align-items-center">
+              <span>Target URL</span>
+              <span class="url-count-badge d-none" id="bfTarget-count">0 URL</span>
+            </label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-globe2"></i></span>
+              <input id="bfTarget" type="text" class="form-control fc-dark" placeholder="https://example.com">
+              <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('bfTarget')" title="Több URL"><i class="bi bi-list-ul"></i></button>
+            </div>
+            <div class="url-list-panel d-none" id="bfTarget-list">
+              <textarea class="form-control url-list-ta" id="bfTarget-ta" rows="3"
+                placeholder="https://site1.com&#10;https://site2.com" oninput="urlListUpdate('bfTarget')"></textarea>
+              <div class="url-list-toolbar">
+                <span class="url-count-badge" id="bfTarget-ta-count">0 URL</span>
+                <label class="btn btn-outline-secondary"><i class="bi bi-file-earmark-text me-1"></i>Fájl<input type="file" accept=".txt,.csv" class="d-none" onchange="urlListFromFile(this,'bfTarget')"></label>
+                <button class="btn btn-outline-danger" onclick="urlListClear('bfTarget')"><i class="bi bi-trash me-1"></i>Törlés</button>
+                <button class="btn btn-outline-secondary" onclick="toggleUrlList('bfTarget')"><i class="bi bi-x-lg"></i></button>
+              </div>
+            </div>
           </div>
           <div class="mb-2">
             <label class="form-label">Usernames <span class="text-muted small">(comma separated, or leave empty for auto-detect)</span></label>
@@ -305,11 +337,26 @@
         <div class="panel-header"><i class="bi bi-bug me-2"></i>Exploit Engine</div>
         <div class="panel-body">
           <div class="mb-2">
-            <label class="form-label">Target URL</label>
+            <label class="form-label d-flex justify-content-between align-items-center">
+              <span>Target URL</span>
+              <span class="url-count-badge d-none" id="exploitTarget-count">0 URL</span>
+            </label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="exploitTarget" type="text" class="form-control fc-dark"
                      placeholder="https://example.com" autocomplete="off">
+              <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('exploitTarget')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
+            </div>
+            <div class="url-list-panel d-none" id="exploitTarget-list">
+              <textarea class="form-control url-list-ta" id="exploitTarget-ta" rows="4"
+                placeholder="https://site1.com&#10;https://site2.com&#10;https://site3.com"
+                oninput="urlListUpdate('exploitTarget')"></textarea>
+              <div class="url-list-toolbar">
+                <span class="url-count-badge" id="exploitTarget-ta-count">0 URL</span>
+                <label class="btn btn-outline-secondary"><i class="bi bi-file-earmark-text me-1"></i>Fájl<input type="file" accept=".txt,.csv" class="d-none" onchange="urlListFromFile(this,'exploitTarget')"></label>
+                <button class="btn btn-outline-danger" onclick="urlListClear('exploitTarget')"><i class="bi bi-trash me-1"></i>Törlés</button>
+                <button class="btn btn-outline-secondary" onclick="toggleUrlList('exploitTarget')"><i class="bi bi-x-lg"></i></button>
+              </div>
             </div>
           </div>
           <div class="mb-3">
@@ -398,11 +445,26 @@
         <div class="panel-header"><i class="bi bi-shield-check me-2"></i>WordPress Tools</div>
         <div class="panel-body">
           <div class="mb-3">
-            <label class="form-label">Target URL</label>
+            <label class="form-label d-flex justify-content-between align-items-center">
+              <span>Target URL</span>
+              <span class="url-count-badge d-none" id="wpTarget-count">0 URL</span>
+            </label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="wpTarget" type="text" class="form-control fc-dark"
                      placeholder="https://example.com" autocomplete="off">
+              <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('wpTarget')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
+            </div>
+            <div class="url-list-panel d-none" id="wpTarget-list">
+              <textarea class="form-control url-list-ta" id="wpTarget-ta" rows="4"
+                placeholder="https://site1.com&#10;https://site2.com&#10;https://site3.com"
+                oninput="urlListUpdate('wpTarget')"></textarea>
+              <div class="url-list-toolbar">
+                <span class="url-count-badge" id="wpTarget-ta-count">0 URL</span>
+                <label class="btn btn-outline-secondary"><i class="bi bi-file-earmark-text me-1"></i>Fájl<input type="file" accept=".txt,.csv" class="d-none" onchange="urlListFromFile(this,'wpTarget')"></label>
+                <button class="btn btn-outline-danger" onclick="urlListClear('wpTarget')"><i class="bi bi-trash me-1"></i>Törlés</button>
+                <button class="btn btn-outline-secondary" onclick="toggleUrlList('wpTarget')"><i class="bi bi-x-lg"></i></button>
+              </div>
             </div>
           </div>
           <div class="wp-tool-grid mb-3">

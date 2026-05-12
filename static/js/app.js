@@ -138,7 +138,16 @@ socket.on("update_done", ({ exit_code, error }) => {
 
 // ── Scan control ─────────────────────────────────────────────────────────────
 function startScan() {
-  const target   = $("targetUrl").value.trim();
+  const urls = getTargetUrls("targetUrl");
+  if (!urls.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
+  // Multiple URLs → route to Batch tab automatically
+  if (urls.length > 1) {
+    $("batchTargets").value = urls.join("\n");
+    document.querySelector('[data-tab="batch"]')?.click();
+    toast(`${urls.length} URL átirányítva a Batch fülre`, "info");
+    return;
+  }
+  const target   = urls[0];
   const apiToken = $("apiToken").value.trim();
   const opts = {
     disable_tls:  $("optTls")?.checked       ?? false,
@@ -453,27 +462,43 @@ function startBatch() {
 
 // ── Brute force ───────────────────────────────────────────────────────────────
 function startBruteforce() {
-  const target   = $("bfTarget").value.trim();
+  const targets   = getTargetUrls("bfTarget");
   const usernames = $("bfUsers").value.trim();
   const wordlist  = $("bfWordlist").value.trim();
   const apiToken  = $("apiToken").value.trim();
-  if (!target) { toast("Enter target URL", "danger"); return; }
+  if (!targets.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
 
   $("bfTerminal").innerHTML = "";
   $("bfStartBtn").disabled = true;
   show("bfStopBtn", true);
 
-  fetch("/api/bruteforce/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, usernames, wordlist, api_token: apiToken }),
-  })
-  .then(r => r.json())
-  .then(data => {
-    if (data.error) { toast(data.error, "danger"); $("bfStartBtn").disabled = false; show("bfStopBtn", false); return; }
-    _activeBfId = data.id;
-  })
-  .catch(e => { toast(e.message, "danger"); $("bfStartBtn").disabled = false; show("bfStopBtn", false); });
+  const _runBf = (idx) => {
+    if (idx >= targets.length) {
+      $("bfStartBtn").disabled = false;
+      show("bfStopBtn", false);
+      if (targets.length > 1) toast(`Brute force kész — ${targets.length} target`, "success");
+      return;
+    }
+    const target = targets[idx];
+    if (targets.length > 1) {
+      const sep = document.createElement("span");
+      sep.className = "tl tl-target-header";
+      sep.textContent = `\n${"═".repeat(50)}\n  TARGET ${idx+1}/${targets.length}: ${target}\n${"═".repeat(50)}\n`;
+      $("bfTerminal").appendChild(sep);
+    }
+    fetch("/api/bruteforce/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, usernames, wordlist, api_token: apiToken }),
+    })
+    .then(r => r.json())
+    .then(data => {
+      if (data.error) { toast(data.error + ` (${target})`, "danger"); _runBf(idx + 1); return; }
+      _activeBfId = data.id;
+    })
+    .catch(e => { toast(e.message, "danger"); $("bfStartBtn").disabled = false; show("bfStopBtn", false); });
+  };
+  _runBf(0);
 }
 
 function stopBruteforce() {
@@ -712,9 +737,9 @@ socket.on("exploit_status", ({ id, status }) => {
 });
 
 function runExploitEngine() {
-  const target  = $("exploitTarget").value.trim();
+  const targets = getTargetUrls("exploitTarget");
   const scan_id = $("exploitScanSel")?.value || "";
-  if (!target) { toast("Enter target URL", "danger"); $("exploitTarget").focus(); return; }
+  if (!targets.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
 
   show("exploitCard", true);
   $("exploitTerminal").innerHTML = "";
@@ -743,7 +768,7 @@ function runExploitEngine() {
   fetch("/api/exploit/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, scan_id, opts }),
+    body: JSON.stringify({ targets, scan_id, opts }),
   })
   .then(r => r.json())
   .then(data => {
@@ -877,6 +902,9 @@ function appendExploitResult(data) {
 
   const hasBody  = !!(data.evidence || data.hint || data.fix);
   const chevron  = hasBody ? `<i class="bi bi-chevron-down exploit-collapse-icon"></i>` : "";
+  const targetBadge = data.target
+    ? `<span class="exploit-target-badge" title="${_esc(data.target)}">${_esc(data.target.replace(/^https?:\/\//, "").replace(/\/.*$/, ""))}</span>`
+    : "";
 
   const card = document.createElement("div");
   card.className = `exploit-card ${statusClass}`;
@@ -886,7 +914,7 @@ function appendExploitResult(data) {
       <span class="exploit-status-icon">${statusIcon}</span>
       <span class="exploit-title">${_esc(data.title)}</span>
       <div class="exploit-badges">
-        ${cve}${plug}
+        ${targetBadge}${cve}${plug}
         <span class="exploit-sev sev-${sev}">${data.severity || ""}</span>
         <span class="exploit-status-lbl">${status.replace("_", " ")}</span>
       </div>
@@ -1029,8 +1057,8 @@ function _wpOpts() {
 }
 
 function runWpTool(key) {
-  const target = $("wpTarget").value.trim();
-  if (!target) { toast("Enter target URL", "danger"); $("wpTarget").focus(); return; }
+  const targets = getTargetUrls("wpTarget");
+  if (!targets.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
   show("wpCard", true);
   $("wpTerminal").innerHTML = "";
   $("wpResults").innerHTML = "";
@@ -1041,7 +1069,7 @@ function runWpTool(key) {
   fetch(`/api/wp/run/${key}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, opts: _wpOpts() }),
+    body: JSON.stringify({ targets, opts: _wpOpts() }),
   })
   .then(r => r.json())
   .then(data => {
@@ -1052,8 +1080,8 @@ function runWpTool(key) {
 }
 
 function runAllWpTools() {
-  const target = $("wpTarget").value.trim();
-  if (!target) { toast("Enter target URL", "danger"); $("wpTarget").focus(); return; }
+  const targets = getTargetUrls("wpTarget");
+  if (!targets.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
   show("wpCard", true);
   $("wpTerminal").innerHTML = "";
   $("wpResults").innerHTML = "";
@@ -1064,7 +1092,7 @@ function runAllWpTools() {
   fetch("/api/wp/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, opts: _wpOpts() }),
+    body: JSON.stringify({ targets, opts: _wpOpts() }),
   })
   .then(r => r.json())
   .then(data => {
@@ -1231,6 +1259,73 @@ function _wpRenderLoginFinder(data) {
 
 // ── UI helpers ────────────────────────────────────────────────────────────────
 function $(id) { return document.getElementById(id); }
+
+// ── URL List helpers ──────────────────────────────────────────────────────────
+function toggleUrlList(id) {
+  const panel = $(id + "-list");
+  const btn   = document.querySelector(`[onclick="toggleUrlList('${id}')"]`);
+  if (!panel) return;
+  const showing = !panel.classList.contains("d-none");
+  if (showing) {
+    panel.classList.add("d-none");
+    if (btn) btn.classList.remove("active");
+    show(id + "-count", false);
+  } else {
+    panel.classList.remove("d-none");
+    if (btn) btn.classList.add("active");
+    // Copy single input value as first line
+    const singleVal = $(id)?.value?.trim();
+    const ta = $(id + "-ta");
+    if (ta && singleVal && !ta.value.trim()) ta.value = singleVal;
+    urlListUpdate(id);
+  }
+}
+
+function getTargetUrls(id) {
+  const panel = $(id + "-list");
+  const listMode = panel && !panel.classList.contains("d-none");
+  if (listMode) {
+    const ta = $(id + "-ta");
+    if (!ta) return [];
+    return ta.value.split("\n")
+      .map(u => u.trim())
+      .filter(u => u.startsWith("http://") || u.startsWith("https://"));
+  }
+  const val = $(id)?.value?.trim();
+  return val ? [val] : [];
+}
+
+function urlListUpdate(id) {
+  const ta      = $(id + "-ta");
+  const countEl = $(id + "-ta-count");
+  const badge   = $(id + "-count");
+  if (!ta) return;
+  const urls = ta.value.split("\n").filter(u => u.trim().startsWith("http"));
+  const n = urls.length;
+  if (countEl) countEl.textContent = n + " URL";
+  if (badge)   { badge.textContent = n + " URL"; badge.classList.toggle("d-none", n < 2); }
+}
+
+function urlListFromFile(input, id) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const ta = $(id + "-ta");
+    if (ta) {
+      ta.value = e.target.result.trim();
+      urlListUpdate(id);
+    }
+  };
+  reader.readAsText(file);
+  input.value = "";
+}
+
+function urlListClear(id) {
+  const ta = $(id + "-ta");
+  if (ta) ta.value = "";
+  urlListUpdate(id);
+}
 
 function show(id, visible) {
   const el = $(id);
