@@ -848,43 +848,39 @@ function appendExploitResult(data) {
   const el = $("exploitResults");
   if (!el) return;
 
-  const status  = data.status || "UNKNOWN";
-  const sev     = (data.severity || "").toLowerCase();
-  const cve     = data.cve ? `<span class="exploit-cve">${_esc(data.cve)}</span>` : "";
-  const plug    = data.plugin ? `<span class="exploit-plugin">${_esc(data.plugin)}</span>` : "";
+  const status = data.status || "UNKNOWN";
+  const sev    = (data.severity || "").toLowerCase();
+
+  // NOT_EXPLOITABLE entries go into a single grouped card
+  if (status === "NOT_EXPLOITABLE") {
+    _appendToCleanGroup(el, data, sev);
+    return;
+  }
+
+  const cve  = data.cve    ? `<span class="exploit-cve">${_esc(data.cve)}</span>`    : "";
+  const plug = data.plugin ? `<span class="exploit-plugin">${_esc(data.plugin)}</span>` : "";
 
   const statusClass = {
-    CONFIRMED:      "exploit-confirmed",
-    POTENTIAL:      "exploit-potential",
-    NOT_EXPLOITABLE:"exploit-clean",
-    ERROR:          "exploit-error",
+    CONFIRMED: "exploit-confirmed",
+    POTENTIAL: "exploit-potential",
+    ERROR:     "exploit-error",
   }[status] || "";
 
-  const statusIcon = {
-    CONFIRMED:       "✗",
-    POTENTIAL:       "⚠",
-    NOT_EXPLOITABLE: "✓",
-    ERROR:           "!",
-  }[status] || "?";
+  const statusIcon = { CONFIRMED: "✗", POTENTIAL: "⚠", ERROR: "!" }[status] || "?";
 
   const evidHtml = data.evidence
-    ? `<div class="exploit-evidence"><pre>${_esc(data.evidence)}</pre></div>`
-    : "";
+    ? `<div class="exploit-evidence"><pre>${_esc(data.evidence)}</pre></div>` : "";
   const hintHtml = data.hint
-    ? `<div class="exploit-hint"><i class="bi bi-terminal me-1"></i><code>${_esc(data.hint)}</code></div>`
-    : "";
+    ? `<div class="exploit-hint"><i class="bi bi-terminal me-1"></i><code>${_esc(data.hint)}</code></div>` : "";
   const fixHtml = data.fix
-    ? `<div class="exploit-fix"><i class="bi bi-wrench me-1"></i>${_esc(data.fix)}</div>`
-    : "";
+    ? `<div class="exploit-fix"><i class="bi bi-wrench me-1"></i>${_esc(data.fix)}</div>` : "";
 
-  const hasBody = !!(data.evidence || data.hint || data.fix);
-  const chevron = hasBody ? `<i class="bi bi-chevron-down exploit-collapse-icon"></i>` : "";
+  const hasBody  = !!(data.evidence || data.hint || data.fix);
+  const chevron  = hasBody ? `<i class="bi bi-chevron-down exploit-collapse-icon"></i>` : "";
 
   const card = document.createElement("div");
   card.className = `exploit-card ${statusClass}`;
   card.dataset.status = status;
-  if (status === "NOT_EXPLOITABLE") card.classList.add("collapsed");
-
   card.innerHTML = `
     <div class="exploit-card-header">
       <span class="exploit-status-icon">${statusIcon}</span>
@@ -899,15 +895,55 @@ function appendExploitResult(data) {
     ${evidHtml}${hintHtml}${fixHtml}`;
 
   if (hasBody) {
-    card.querySelector(".exploit-card-header").addEventListener("click", () => {
-      card.classList.toggle("collapsed");
-    });
+    card.querySelector(".exploit-card-header").addEventListener("click", () =>
+      card.classList.toggle("collapsed")
+    );
   }
 
   el.appendChild(card);
-  if (status !== "NOT_EXPLOITABLE") {
-    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function _appendToCleanGroup(el, data, sev) {
+  let group = el.querySelector(".exploit-clean-group");
+  if (!group) {
+    group = document.createElement("div");
+    group.className = "exploit-card exploit-clean exploit-clean-group";
+    group.dataset.status = "NOT_EXPLOITABLE";
+    group.innerHTML = `
+      <div class="exploit-card-header">
+        <span class="exploit-status-icon">✓</span>
+        <span class="exploit-title">Not Exploitable <span class="clean-group-count">(0)</span></span>
+        <div class="exploit-badges">
+          <span class="exploit-status-lbl" style="background:rgba(63,185,80,.15);color:var(--green);">NOT EXPLOITABLE</span>
+        </div>
+        <i class="bi bi-chevron-down exploit-collapse-icon"></i>
+      </div>
+      <div class="clean-group-list d-none"></div>`;
+    group.querySelector(".exploit-card-header").addEventListener("click", () => {
+      const list = group.querySelector(".clean-group-list");
+      const icon = group.querySelector(".exploit-collapse-icon");
+      list.classList.toggle("d-none");
+      icon.style.transform = list.classList.contains("d-none") ? "" : "rotate(180deg)";
+    });
+    el.appendChild(group);
   }
+
+  const list    = group.querySelector(".clean-group-list");
+  const countEl = group.querySelector(".clean-group-count");
+
+  const item = document.createElement("div");
+  item.className = "clean-item";
+  const plugHtml = data.plugin ? `<span class="ci-plugin">${_esc(data.plugin)}</span>` : "";
+  item.innerHTML = `
+    <span class="ci-icon">✓</span>
+    <span class="ci-title">${_esc(data.title)}</span>
+    ${plugHtml}
+    <span class="exploit-sev sev-${sev} ci-sev">${data.severity || ""}</span>`;
+  list.appendChild(item);
+
+  const n = list.querySelectorAll(".clean-item").length;
+  if (countEl) countEl.textContent = `(${n})`;
 }
 
 function _esc(str) {
