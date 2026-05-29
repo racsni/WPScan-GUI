@@ -15,12 +15,16 @@ if [[ -f "$PID_FILE" ]]; then
 fi
 
 echo "[*] Starting WPScan GUI..."
-nohup python "$DIR/app.py" > "$DIR/wpscan-gui.log" 2>&1 &
+nohup python3 "$DIR/app.py" > "$DIR/wpscan-gui.log" 2>&1 &
 echo $! > "$PID_FILE"
 
-sleep 1
+PORT=""
+for i in $(seq 1 20); do
+    sleep 0.5
+    PORT=$(grep -oP 'http://localhost:\K[0-9]+' "$DIR/wpscan-gui.log" 2>/dev/null | head -1)
+    [[ -n "$PORT" ]] && break
+done
 if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    PORT=$(grep -oP 'http://0\.0\.0\.0:\K[0-9]+' "$DIR/wpscan-gui.log" | head -1)
     echo "[✓] Started — PID $(cat "$PID_FILE") — http://localhost:${PORT}"
 else
     echo "[✗] Failed to start. Check wpscan-gui.log"

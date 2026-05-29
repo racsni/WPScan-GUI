@@ -200,25 +200,207 @@ def xmlrpc_test(target, stop_event, emit, opts=None):
 # ── 3. Security hardening checker ─────────────────────────────────────────────
 
 HARDENING_CHECKS = [
-    ("readme.html",              "README.html exposed (WP version leak)",          "HIGH"),
-    ("license.txt",              "license.txt exposed",                             "LOW"),
-    ("wp-config.php",            "wp-config.php publicly accessible",               "CRITICAL"),
-    ("wp-config.php.bak",        "wp-config.php backup exposed",                    "CRITICAL"),
-    ("wp-config.php~",           "wp-config.php temp file exposed",                 "CRITICAL"),
-    ("wp-config-backup.php",     "wp-config backup (2) exposed",                    "CRITICAL"),
-    ("wp-admin/install.php",     "Install script accessible",                       "HIGH"),
-    ("wp-cron.php",              "wp-cron.php public (DoS / resource abuse risk)",  "MEDIUM"),
-    ("xmlrpc.php",               "XML-RPC enabled",                                 "MEDIUM"),
-    ("wp-content/debug.log",     "Debug log exposed",                               "HIGH"),
-    (".htaccess",                ".htaccess file exposed",                           "HIGH"),
-    ("wp-login.php",             "Login page accessible (brute force surface)",     "INFO"),
-    ("wp-includes/",            "wp-includes directory listing",                    "MEDIUM"),
-    ("wp-content/uploads/",     "Uploads directory listing",                        "MEDIUM"),
-    ("wp-content/plugins/",     "Plugins directory listing",                        "LOW"),
-    ("wp-content/themes/",      "Themes directory listing",                         "LOW"),
+    # ── WordPress core files ──────────────────────────────────────────────────
+    {
+        "path": "readme.html",
+        "desc": "README.html nyilvánosan elérhető",
+        "detail": "A readme.html tartalmazza a WordPress verzióját, amit a támadók CVE-kereséshez használnak.",
+        "severity": "HIGH",
+        "fix": "Töröld a fájlt: rm readme.html, vagy tiltsd le .htaccess-ben: <Files readme.html> Deny from all </Files>",
+        "impact": "WordPress verzióazonosítás → célzott CVE kihasználás",
+    },
+    {
+        "path": "license.txt",
+        "desc": "license.txt nyilvánosan elérhető",
+        "detail": "A license.txt megmutatja a WordPress verzióját és erősíti a CMS fingerprint-et.",
+        "severity": "LOW",
+        "fix": "Töröld vagy tiltsd le: <Files license.txt> Deny from all </Files>",
+        "impact": "CMS verzió megerősítés",
+    },
+    {
+        "path": "wp-config.php",
+        "desc": "wp-config.php nyilvánosan elérhető",
+        "detail": "Az adatbázis jelszó, titkos kulcsok és egyéb érzékeny adatok teljes kompromittálódása.",
+        "severity": "CRITICAL",
+        "fix": "Helyezd a wp-config.php-t a web gyökér fölé, vagy korlátozd: <Files wp-config.php> Deny from all </Files>",
+        "impact": "Teljes adatbázis hozzáférés, admin fiók átvétel",
+    },
+    {
+        "path": "wp-config.php.bak",
+        "desc": "wp-config.php backup (.bak) elérhető",
+        "detail": "Biztonsági mentés fájl teljes konfigurációval — jelszavak, adatbázis-hitelesítő adatok.",
+        "severity": "CRITICAL",
+        "fix": "Töröld: rm wp-config.php.bak, soha ne hagyj backup-ot a webgyökérben",
+        "impact": "Teljes adatbázis hozzáférés, titkos kulcsok kiszivárgása",
+    },
+    {
+        "path": "wp-config.php~",
+        "desc": "wp-config.php ideiglenes fájl (~) elérhető",
+        "detail": "Szövegszerkesztő által létrehozott ideiglenes másolat teljes konfigurációval.",
+        "severity": "CRITICAL",
+        "fix": "Töröld: rm wp-config.php~",
+        "impact": "Teljes adatbázis hozzáférés, titkos kulcsok kiszivárgása",
+    },
+    {
+        "path": "wp-config-backup.php",
+        "desc": "wp-config-backup.php elérhető",
+        "detail": "Plugin vagy kézi mentés által hagyott config másolat.",
+        "severity": "CRITICAL",
+        "fix": "Töröld: rm wp-config-backup.php",
+        "impact": "Teljes adatbázis hozzáférés",
+    },
+    {
+        "path": "wp-admin/install.php",
+        "desc": "WordPress telepítő (install.php) elérhető",
+        "detail": "A telepítő script lehetővé teszi az oldal újratelepítését és admin fiók létrehozását.",
+        "severity": "HIGH",
+        "fix": "Töröld vagy tiltsd le a hozzáférést. Normál WP telepítésnél nem szükséges.",
+        "impact": "Teljes WordPress visszaállítás / admin átvétel",
+    },
+    {
+        "path": "wp-cron.php",
+        "desc": "wp-cron.php nyilvánosan elérhető (DoS / resource abuse)",
+        "detail": "Külső kérések trigger-elik a cron feladatokat, ami szervererőforrás-visszaéléshez vezet.",
+        "severity": "MEDIUM",
+        "fix": "Tiltsd le a wp-config.php-ban: define('DISABLE_WP_CRON', true); és állíts be rendszer cron-t.",
+        "impact": "Erőforrás-visszaélés, DoS lehetőség",
+    },
+    {
+        "path": "xmlrpc.php",
+        "desc": "XML-RPC endpoint elérhető",
+        "detail": "Az xmlrpc.php brute-force és DDoS amplification támadások célpontja (multicall technika).",
+        "severity": "MEDIUM",
+        "fix": "Tiltsd le: <Files xmlrpc.php> Deny from all </Files> — vagy wp-config.php: add_filter('xmlrpc_enabled', '__return_false');",
+        "impact": "Brute-force jelszó feltörés, DDoS amplification (999 jelszó/kérés)",
+    },
+    {
+        "path": "wp-content/debug.log",
+        "desc": "WordPress debug log nyilvánosan elérhető",
+        "detail": "A debug.log fájl adatbázis adatokat, fájlútvonalakat, belső hibákat és hitelesítési információkat tartalmazhat.",
+        "severity": "HIGH",
+        "fix": "Tiltsd le a debug módot: WP_DEBUG_LOG = false, vagy korlátozd .htaccess-ben",
+        "impact": "Érzékeny belső adatok, fájlrendszer-struktúra, adatbázis részletek kiszivárgása",
+    },
+    {
+        "path": ".htaccess",
+        "desc": ".htaccess fájl nyilvánosan olvasható",
+        "detail": "A .htaccess tartalmazza a szerver konfigurációt, URL rewrite szabályokat és esetleg érzékeny adatokat.",
+        "severity": "HIGH",
+        "fix": "Add hozzá .htaccess-hez: <Files .htaccess> Deny from all </Files>",
+        "impact": "Szerver konfiguráció felderítés, rejtett útvonalak megismerése",
+    },
+    {
+        "path": "wp-login.php",
+        "desc": "Login oldal elérhető (brute-force felület)",
+        "detail": "A wp-login.php-hoz való szabad hozzáférés lehetővé teszi az automatizált jelszó-feltörést.",
+        "severity": "INFO",
+        "fix": "Korlátozd IP-cím alapján, vagy add hozzá két-faktoros hitelesítést. Fontold meg a login URL módosítását.",
+        "impact": "Brute-force jelszó feltörés, credential stuffing",
+    },
+    # ── Verzió / fingerprint kiszivárgás ──────────────────────────────────────
+    {
+        "path": "wp-links-opml.php",
+        "desc": "OPML feed elérhető (WP verzió szivárgás)",
+        "detail": "A wp-links-opml.php fejlécében szerepel a WordPress verzió (generator mező).",
+        "severity": "MEDIUM",
+        "fix": "Tiltsd le: <Files wp-links-opml.php> Deny from all </Files>",
+        "impact": "WordPress verzió kiszivárgás → célzott CVE kihasználás",
+    },
+    {
+        "path": "wp-trackback.php",
+        "desc": "Trackback endpoint elérhető",
+        "detail": "A trackback.php spam és SSRF támadások célpontja lehet.",
+        "severity": "LOW",
+        "fix": "Tiltsd le trackback-et: Settings → Discussion → disable trackbacks",
+        "impact": "Spam, SSRF lehetőség",
+    },
+    {
+        "path": "wp-signup.php",
+        "desc": "Regisztrációs oldal nyilvánosan elérhető",
+        "detail": "Nyitott regisztráció lehetővé teszi a tömeges spam-regisztrációt és potenciálisan subscriber-szintű kódfuttatást.",
+        "severity": "MEDIUM",
+        "fix": "Tiltsd le: Settings → General → töröld az 'Anyone can register' jelölőnégyzetet",
+        "impact": "Spam regisztráció, subscriber-szintű exploit lehetőség",
+    },
+    {
+        "path": "wp-activate.php",
+        "desc": "Aktivációs oldal elérhető",
+        "detail": "Ha a multisite regisztráció engedélyezett, az aktivációs oldal felhasználónév-enumeration-re használható.",
+        "severity": "LOW",
+        "fix": "Ha nincs szükség regisztrációra, tiltsd le a multisite funkciót",
+        "impact": "Felhasználónév enumeration",
+    },
+    # ── Érzékeny fájlok ───────────────────────────────────────────────────────
+    {
+        "path": ".git/HEAD",
+        "desc": "Git repository elérhető (.git/HEAD)",
+        "detail": "A .git könyvtár elérhetősége esetén a teljes forráskód letölthető (git-dumper eszközzel), beleértve a titkos kulcsokat, API tokeneket.",
+        "severity": "CRITICAL",
+        "fix": "Tiltsd le: <DirectoryMatch /.git> Deny from all </DirectoryMatch>  — és soha ne deploy-olj webgyökérből git clone-nal",
+        "impact": "Teljes forráskód kiszivárgás, titkos kulcsok, API tokenek, adatbázis jelszavak",
+    },
+    {
+        "path": ".env",
+        "desc": ".env konfiguráció fájl elérhető",
+        "detail": "A .env fájl API kulcsokat, adatbázis jelszavakat, titkos kulcsokat és környezeti változókat tartalmaz.",
+        "severity": "CRITICAL",
+        "fix": "Tiltsd le: <Files .env> Deny from all </Files>  — soha ne legyen .env a webgyökérben",
+        "impact": "API kulcsok, adatbázis jelszavak, titkos tokenek teljes kiszivárgása",
+    },
+    {
+        "path": "phpinfo.php",
+        "desc": "phpinfo() oldal elérhető",
+        "detail": "A phpinfo() teljes PHP és szerver konfigurációt, path-okat, telepített modulokat és verziókat fed fel.",
+        "severity": "HIGH",
+        "fix": "Töröld: rm phpinfo.php  — sosem szabad éles szerveren hagyni",
+        "impact": "PHP verzió, szerver config, fájlrendszer-útvonalak, telepített modulok felderítése",
+    },
+    {
+        "path": "error_log",
+        "desc": "PHP error_log fájl elérhető",
+        "detail": "A PHP hibanaplók fájlútvonalakat, adatbázis-hibákat, függvényneveket és belső logikát szivárogtatnak ki.",
+        "severity": "MEDIUM",
+        "fix": "Tiltsd le: <Files error_log> Deny from all </Files>  — vagy módosítsd a log elérési útját php.ini-ben",
+        "impact": "Belső hibák, fájlrendszer-struktúra, kódrészletek kiszivárgása",
+    },
+    # ── Könyvtár listázás ─────────────────────────────────────────────────────
+    {
+        "path": "wp-includes/",
+        "desc": "wp-includes könyvtár listázása engedélyezett",
+        "detail": "A könyvtár listázás megmutatja a telepített WordPress core fájlokat és verziókat.",
+        "severity": "MEDIUM",
+        "fix": "Adj hozzá .htaccess-hez: Options -Indexes",
+        "impact": "Fájlstruktúra felderítés, verzióazonosítás",
+    },
+    {
+        "path": "wp-content/uploads/",
+        "desc": "Uploads könyvtár listázása engedélyezett",
+        "detail": "Feltöltött fájlok, képek és esetleg PHP webshell-ek böngészhetők.",
+        "severity": "MEDIUM",
+        "fix": "Hozz létre wp-content/uploads/.htaccess: Options -Indexes",
+        "impact": "Feltöltött fájlok enumerálása, esetleges webshell felfedezése",
+    },
+    {
+        "path": "wp-content/plugins/",
+        "desc": "Plugins könyvtár listázása engedélyezett",
+        "detail": "Telepített plugin-ek listázása lehetővé teszi a sebezhető verziók célzott keresését.",
+        "severity": "LOW",
+        "fix": "Hozz létre wp-content/plugins/.htaccess: Options -Indexes",
+        "impact": "Plugin enumeration → verzió-alapú CVE keresés",
+    },
+    {
+        "path": "wp-content/themes/",
+        "desc": "Themes könyvtár listázása engedélyezett",
+        "detail": "Telepített témák listázása lehetővé teszi a sebezhető verziók felderítését.",
+        "severity": "LOW",
+        "fix": "Hozz létre wp-content/themes/.htaccess: Options -Indexes",
+        "impact": "Téma enumeration → verzió-alapú CVE keresés",
+    },
 ]
 
 _SEVERITY_SCORE = {"CRITICAL": 25, "HIGH": 12, "MEDIUM": 6, "LOW": 3, "INFO": 0}
+
+_EVIDENCE_LEN = 300  # max chars of response body to capture as evidence
 
 
 def hardening_check(target, stop_event, emit, opts=None):
@@ -227,30 +409,59 @@ def hardening_check(target, stop_event, emit, opts=None):
     results = []
     score = 100
 
-    for path, desc, sev in HARDENING_CHECKS:
+    for chk in HARDENING_CHECKS:
         if stop_event.is_set():
             break
 
-        # Directory listing: check body for "Index of"
+        path = chk["path"]
+        desc = chk["desc"]
+        sev  = chk["severity"]
+        full_url = _url(target, path)
+
         is_dirlist = path.endswith("/")
+        evidence   = ""
+
         if is_dirlist:
             r = _get(s, target, path)
             is_fail = bool(r and r.status_code == 200 and "Index of" in r.text)
+            if is_fail and r:
+                # Grab the first few listed filenames as evidence
+                lines = [l.strip() for l in r.text.splitlines() if 'href' in l.lower() and 'index of' not in l.lower()]
+                evidence = " | ".join(lines[:6]) or r.text[:_EVIDENCE_LEN]
         else:
             r = _head(s, target, path)
             is_fail = bool(r and r.status_code == 200)
+            if is_fail:
+                # Do a GET to capture a body snippet as evidence
+                rg = _get(s, target, path)
+                if rg:
+                    body = rg.text[:_EVIDENCE_LEN].strip().replace("\n", " ").replace("\r", "")
+                    cl   = rg.headers.get("Content-Length") or str(len(rg.content))
+                    ct   = rg.headers.get("Content-Type", "").split(";")[0]
+                    evidence = f"[{ct}] {cl} bytes — {body}"
 
-        status = r.status_code if r else 0
+        http_code = r.status_code if r else 0
 
         if is_fail:
             score -= _SEVERITY_SCORE.get(sev, 5)
-            emit("line", f"[!] [{sev}] {desc} ({_url(target, path)})")
-            results.append({"path": path, "desc": desc, "severity": sev,
-                            "status": "FAIL", "http": status})
+            emit("line", f"[!] [{sev}] {desc}")
+            emit("line", f"    URL: {full_url}  HTTP {http_code}")
+            results.append({
+                "path": path, "url": full_url, "desc": desc,
+                "detail": chk.get("detail", ""), "severity": sev,
+                "status": "FAIL", "http": http_code,
+                "fix": chk.get("fix", ""), "impact": chk.get("impact", ""),
+                "evidence": evidence,
+            })
         else:
-            emit("line", f"[+] [OK]  {desc.split('(')[0].strip()}")
-            results.append({"path": path, "desc": desc, "severity": sev,
-                            "status": "PASS", "http": status})
+            emit("line", f"[+] [OK]  {desc.split('(')[0].split('—')[0].strip()}")
+            results.append({
+                "path": path, "url": full_url, "desc": desc,
+                "detail": chk.get("detail", ""), "severity": sev,
+                "status": "PASS", "http": http_code,
+                "fix": chk.get("fix", ""), "impact": chk.get("impact", ""),
+                "evidence": "",
+            })
 
     score = max(0, score)
     grade = "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D" if score >= 40 else "F"
@@ -338,44 +549,84 @@ _SECURITY_HEADERS = [
         "desc": "Forces HTTPS connections (HSTS)",
         "severity": "HIGH",
         "fix": "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload",
+        "impact": "Hiánya esetén a böngésző HTTP-t is elfogad → man-in-the-middle, cookie-lopás",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security",
     },
     {
         "name": "X-Frame-Options",
         "desc": "Prevents clickjacking attacks",
         "severity": "MEDIUM",
         "fix": "X-Frame-Options: SAMEORIGIN",
+        "impact": "Hiánya esetén az oldal iframe-be ágyazható → clickjacking, UI redressing támadás",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options",
     },
     {
         "name": "X-Content-Type-Options",
         "desc": "Prevents MIME type sniffing",
         "severity": "MEDIUM",
         "fix": "X-Content-Type-Options: nosniff",
+        "impact": "Hiánya esetén a böngésző MIME-sniffinget végez → XSS feltöltött fájlokon keresztül",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options",
     },
     {
         "name": "Content-Security-Policy",
         "desc": "Prevents XSS and code injection",
         "severity": "HIGH",
-        "fix": "Content-Security-Policy: default-src 'self'",
+        "fix": "Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'",
+        "impact": "Hiánya esetén nincs korlátozás a betöltött erőforrásokon → XSS, kód-injekció",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP",
     },
     {
         "name": "Referrer-Policy",
         "desc": "Controls referrer information leakage",
         "severity": "LOW",
         "fix": "Referrer-Policy: strict-origin-when-cross-origin",
+        "impact": "Hiánya esetén az URL (token, session paraméterek) kiszivárog külső oldalaknak",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy",
     },
     {
         "name": "Permissions-Policy",
         "desc": "Restricts browser feature access",
         "severity": "LOW",
         "fix": "Permissions-Policy: camera=(), microphone=(), geolocation=()",
+        "impact": "Hiánya esetén beágyazott scriptek hozzáférhetnek kamerához, mikrofonhoz, GPS-hez",
+        "reference": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy",
     },
 ]
 
 _BAD_HEADERS = [
-    ("X-Powered-By",   "Technology disclosure", "MEDIUM"),
-    ("Server",         "Server version disclosure", "LOW"),
-    ("X-Generator",    "Generator disclosure", "LOW"),
-    ("X-Pingback",     "XML-RPC pingback exposed", "MEDIUM"),
+    {
+        "name": "X-Powered-By",
+        "desc": "Technológia/verzió kiszivárgás (PHP, ASP.NET verziók)",
+        "severity": "MEDIUM",
+        "fix": "Távolítsd el: php_flag expose_php Off (php.ini) vagy Header unset X-Powered-By (.htaccess)",
+        "impact": "A feltárt technológia verzió célzott CVE-keresést tesz lehetővé",
+        "reference": "https://owasp.org/www-project-secure-headers/#x-powered-by",
+    },
+    {
+        "name": "Server",
+        "desc": "Szerver szoftver és verzió kiszivárgás (Apache, nginx verziók)",
+        "severity": "LOW",
+        "fix": "Apache: ServerTokens Prod + ServerSignature Off; nginx: server_tokens off",
+        "impact": "Szerver verzió felderítés → célzott exploit kiválasztás",
+        "reference": "https://owasp.org/www-project-secure-headers/#server",
+    },
+    {
+        "name": "X-Generator",
+        "desc": "CMS / generátor kiszivárgás (WordPress verzió)",
+        "severity": "LOW",
+        "fix": "WordPress: remove_action('wp_head', 'wp_generator'); a functions.php-ban",
+        "impact": "WordPress verzió megerősítés → CVE-alapú célzott támadás",
+        "reference": "https://owasp.org/www-project-secure-headers/",
+    },
+    {
+        "name": "X-Pingback",
+        "desc": "XML-RPC pingback URL kiszivárgás",
+        "severity": "MEDIUM",
+        "fix": "WordPress: add_filter('xmlrpc_enabled', '__return_false'); + Header unset X-Pingback",
+        "impact": "XML-RPC brute-force és DDoS amplification célpontot fed fel",
+        "reference": "https://owasp.org/www-project-secure-headers/",
+    },
 ]
 
 _HDR_SCORE = {"HIGH": 15, "MEDIUM": 10, "LOW": 5}
@@ -394,6 +645,9 @@ def check_headers(target, stop_event, emit, opts=None):
     hdrs = r.headers
     emit("line", f"[i] URL: {r.url}  HTTP {r.status_code}\n")
 
+    # Capture raw evidence: all response headers as a readable block
+    raw_headers_evidence = "; ".join(f"{k}: {v}" for k, v in hdrs.items())
+
     results = []
     score = 100
 
@@ -403,31 +657,153 @@ def check_headers(target, stop_event, emit, opts=None):
         val = hdrs.get(chk["name"], "")
         if val:
             emit("line", f"[+] {chk['name']}: {val[:90]}")
-            results.append({**chk, "status": "PASS", "value": val})
+            results.append({
+                **chk, "status": "PASS", "value": val,
+                "evidence": f"Header jelen van a válaszban: {chk['name']}: {val[:200]}",
+            })
         else:
             score -= _HDR_SCORE.get(chk["severity"], 5)
             emit("line", f"[!] MISSING [{chk['severity']}] {chk['name']} — {chk['desc']}")
             emit("line", f"    Fix: {chk['fix']}")
-            results.append({**chk, "status": "FAIL", "value": ""})
+            results.append({
+                **chk, "status": "FAIL", "value": "",
+                "evidence": f"Header hiányzik a válaszból. Kapott fejlécek: {raw_headers_evidence[:400]}",
+            })
 
     emit("line", "")
-    for hname, hdesc, hsev in _BAD_HEADERS:
+    for hd in _BAD_HEADERS:
         if stop_event.is_set():
             break
+        hname = hd["name"]
         val = hdrs.get(hname, "")
         if val:
-            score -= _HDR_SCORE.get(hsev, 5)
-            emit("line", f"[!] EXPOSED [{hsev}] {hname}: {val}  ({hdesc})")
-            results.append({"name": hname, "desc": hdesc, "severity": hsev,
-                            "status": "WARN", "value": val, "fix": f"Remove {hname} header"})
+            score -= _HDR_SCORE.get(hd["severity"], 5)
+            emit("line", f"[!] EXPOSED [{hd['severity']}] {hname}: {val}  ({hd['desc']})")
+            results.append({
+                **hd, "status": "WARN", "value": val,
+                "evidence": f"Szerver visszaküldte: {hname}: {val}",
+            })
         else:
             emit("line", f"[+] {hname} not disclosed (good)")
+            results.append({**hd, "status": "PASS", "value": "", "evidence": ""})
 
     score = max(0, score)
     grade = "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D" if score >= 40 else "F"
     emit("line", f"\n[*] Header Security Score: {score}/100  (Grade {grade})")
-    emit("result", {"type": "headers", "score": score, "grade": grade, "checks": results})
+    emit("result", {"type": "headers", "score": score, "grade": grade, "checks": results,
+                    "url": r.url, "http": r.status_code})
     return results
+
+
+# ── 5b. Cookie security checker ───────────────────────────────────────────────
+
+def check_cookies(target, stop_event, emit, opts=None):
+    s = _sess(opts)
+    emit("line", "[*] Checking cookie security flags…")
+
+    r = _get(s, target, "/")
+    if r is None:
+        emit("line", "[!] Connection failed")
+        emit("result", {"type": "cookies", "score": 100, "checks": []})
+        return
+
+    emit("line", f"[i] URL: {r.url}  HTTP {r.status_code}")
+
+    raw_cookies = r.headers.get_all("Set-Cookie") if hasattr(r.headers, "get_all") else []
+    # requests merges Set-Cookie into a single key — use the raw response
+    raw_set_cookie = []
+    for line in r.raw.headers.getlist("Set-Cookie") if hasattr(r.raw.headers, "getlist") else []:
+        raw_set_cookie.append(line)
+    # fallback: use requests response.cookies + raw header approach
+    if not raw_set_cookie:
+        raw_set_cookie = r.headers.get("set-cookie", "").split("\n")
+        raw_set_cookie = [c.strip() for c in raw_set_cookie if c.strip()]
+
+    # Also collect from cookies jar
+    jar_names = [c.name for c in r.cookies]
+
+    if not raw_set_cookie and not jar_names:
+        emit("line", "[i] No Set-Cookie headers found on homepage (may require login)")
+        emit("result", {"type": "cookies", "score": 100, "checks": [], "note": "No cookies set on homepage"})
+        return
+
+    emit("line", f"[i] Found {len(raw_set_cookie) or len(jar_names)} Set-Cookie header(s)\n")
+
+    checks = []
+    score = 100
+    _COOKIE_SCORE = {"missing_secure": 15, "missing_httponly": 10, "missing_samesite": 8}
+
+    def _parse_cookie_header(raw):
+        parts = [p.strip() for p in raw.split(";")]
+        name_val = parts[0].split("=", 1)
+        name = name_val[0].strip()
+        attrs = {p.lower().split("=")[0].strip() for p in parts[1:]}
+        samesite_val = ""
+        for p in parts[1:]:
+            if p.lower().startswith("samesite"):
+                samesite_val = p.split("=", 1)[1].strip() if "=" in p else "unset"
+        return name, attrs, samesite_val, raw
+
+    for raw in raw_set_cookie:
+        if not raw:
+            continue
+        name, attrs, samesite_val, raw_line = _parse_cookie_header(raw)
+
+        has_secure   = "secure"   in attrs
+        has_httponly = "httponly" in attrs
+        has_samesite = "samesite" in attrs
+
+        issues = []
+        if not has_secure:
+            issues.append({"flag": "Secure", "severity": "HIGH",
+                           "impact": "Cookie HTTP-n is elküldhető → hálózati lehallgatással ellopható",
+                           "fix": "Add Secure flag-et: Set-Cookie: name=value; Secure"})
+            score -= _COOKIE_SCORE["missing_secure"]
+
+        if not has_httponly:
+            issues.append({"flag": "HttpOnly", "severity": "MEDIUM",
+                           "impact": "JavaScript hozzáfér a cookie-hoz → XSS esetén session-lopás lehetséges",
+                           "fix": "Add HttpOnly flag-et: Set-Cookie: name=value; HttpOnly"})
+            score -= _COOKIE_SCORE["missing_httponly"]
+
+        if not has_samesite:
+            issues.append({"flag": "SameSite", "severity": "MEDIUM",
+                           "impact": "Cross-site kérések küldhetik a cookie-t → CSRF támadás lehetséges",
+                           "fix": "Add SameSite=Strict vagy SameSite=Lax flag-et"})
+            score -= _COOKIE_SCORE["missing_samesite"]
+
+        status = "PASS" if not issues else "FAIL"
+        samesite_display = samesite_val if has_samesite else "—"
+
+        if issues:
+            emit("line", f"[!] Cookie '{name}' — hiányzó flag(ok): {', '.join(i['flag'] for i in issues)}")
+            emit("line", f"    Raw: {raw_line[:120]}")
+        else:
+            emit("line", f"[+] Cookie '{name}' — Secure ✓  HttpOnly ✓  SameSite={samesite_display} ✓")
+
+        checks.append({
+            "name": name,
+            "status": status,
+            "secure": has_secure,
+            "httponly": has_httponly,
+            "samesite": samesite_display,
+            "issues": issues,
+            "evidence": f"Set-Cookie: {raw_line[:300]}",
+        })
+
+    score = max(0, score)
+    grade = "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D" if score >= 40 else "F"
+    emit("line", f"\n[*] Cookie Security Score: {score}/100  (Grade {grade})")
+
+    fail_count = sum(1 for c in checks if c["status"] == "FAIL")
+    if fail_count:
+        emit("line", f"[!] {fail_count} cookie(k) biztonsági flag nélkül!")
+    else:
+        emit("line", "[+] Minden cookie megfelelően konfigurálva")
+
+    emit("result", {"type": "cookies", "score": score, "grade": grade, "checks": checks,
+                    "url": r.url})
+    return checks
 
 
 # ── 6. Sitemap + robots.txt recon ─────────────────────────────────────────────
@@ -590,6 +966,7 @@ TOOLS = {
     "hardening":    hardening_check,
     "backup":       backup_scan,
     "headers":      check_headers,
+    "cookies":      check_cookies,
     "recon":        recon_sitemap,
     "login_finder": login_finder,
 }
@@ -600,6 +977,7 @@ TOOL_LABELS = {
     "hardening":    "Hardening Audit",
     "backup":       "Backup Finder",
     "headers":      "Security Headers",
+    "cookies":      "Cookie Security",
     "recon":        "Sitemap / Recon",
     "login_finder": "Login Page Finder",
 }

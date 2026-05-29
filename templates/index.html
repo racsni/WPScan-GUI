@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WPScan GUI</title>
+  <title>WP-Scan-GUI</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
   <link rel="stylesheet" href="/static/css/style.css">
@@ -28,7 +28,7 @@
       </line>
     </svg>
     <div class="brand-text">
-      <span class="brand-name">WPScan <span class="brand-gui">GUI</span></span>
+      <span class="brand-name">WP-Scan-<span class="brand-gui">GUI</span></span>
       <span class="brand-sub">
         <span class="brand-author">Készítette Mocsári Richárd</span>
         <span class="brand-mrx">Made by MRX</span>
@@ -64,6 +64,7 @@
       <li class="nav-item"><button class="left-tab" data-tab="sched"><i class="bi bi-clock me-1"></i>Schedule</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="wp"><i class="bi bi-shield-check me-1"></i>WP Tools</button></li>
       <li class="nav-item"><button class="left-tab" data-tab="exploit"><i class="bi bi-bug me-1"></i>Exploit</button></li>
+      <li class="nav-item"><button class="left-tab auto-tab-btn" data-tab="auto"><i class="bi bi-rocket-takeoff me-1"></i>Auto</button></li>
     </ul>
 
     <!-- ── Tab: Scan ── -->
@@ -80,7 +81,8 @@
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="targetUrl" type="text" class="form-control fc-dark"
-                     placeholder="https://example.com" autocomplete="off">
+                     placeholder="https://example.com" autocomplete="off"
+                     onpaste="setTimeout(()=>_onTargetPaste('targetUrl'),0)">
               <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('targetUrl')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
             </div>
             <div class="url-list-panel d-none" id="targetUrl-list">
@@ -180,13 +182,37 @@
       <div class="panel-card mt-3">
         <div class="panel-header d-flex justify-content-between align-items-center">
           <span><i class="bi bi-clock-history me-2"></i>Scan History</span>
-          <div class="d-flex gap-1">
+          <div class="d-flex gap-1 align-items-center">
             <button class="btn btn-xs btn-outline-secondary" onclick="clearDiffSel()" title="Clear compare selection" id="clearDiffBtn" style="display:none">
               <i class="bi bi-x"></i> Compare
             </button>
             <button class="btn btn-xs btn-outline-secondary" onclick="loadHistory()">
               <i class="bi bi-arrow-clockwise"></i>
             </button>
+            <div class="dropdown">
+              <button class="btn btn-xs btn-summary dropdown-toggle" id="summaryDropBtn"
+                      data-bs-toggle="dropdown" aria-expanded="false"
+                      title="Download summary report of all completed scans">
+                <i class="bi bi-file-earmark-bar-graph me-1"></i>Summary
+              </button>
+              <ul class="dropdown-menu dropdown-menu-end dropdown-menu-dark" aria-labelledby="summaryDropBtn">
+                <li><h6 class="dropdown-header" style="font-size:.7rem;color:#58a6ff;">Full Assessment (minden scan)</h6></li>
+                <li><a class="dropdown-item" href="/api/reports/full/html" target="_blank">
+                  <i class="bi bi-filetype-html me-2"></i>Full Assessment HTML
+                </a></li>
+                <li><a class="dropdown-item" href="/api/reports/full/pdf" target="_blank">
+                  <i class="bi bi-filetype-pdf me-2"></i>Full Assessment PDF
+                </a></li>
+                <li><hr class="dropdown-divider" style="border-color:#30363d;"></li>
+                <li><h6 class="dropdown-header" style="font-size:.7rem;color:#8b949e;">WPScan összefoglaló</h6></li>
+                <li><a class="dropdown-item" href="/api/reports/summary/html" target="_blank">
+                  <i class="bi bi-filetype-html me-2"></i>Summary HTML
+                </a></li>
+                <li><a class="dropdown-item" href="/api/reports/summary/pdf" target="_blank">
+                  <i class="bi bi-filetype-pdf me-2"></i>Summary PDF
+                </a></li>
+              </ul>
+            </div>
           </div>
         </div>
         <div id="historyList" class="history-list">
@@ -241,7 +267,8 @@
             </label>
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
-              <input id="bfTarget" type="text" class="form-control fc-dark" placeholder="https://example.com">
+              <input id="bfTarget" type="text" class="form-control fc-dark" placeholder="https://example.com"
+                     onpaste="setTimeout(()=>_onTargetPaste('bfTarget'),0)">
               <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('bfTarget')" title="Több URL"><i class="bi bi-list-ul"></i></button>
             </div>
             <div class="url-list-panel d-none" id="bfTarget-list">
@@ -344,7 +371,8 @@
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="exploitTarget" type="text" class="form-control fc-dark"
-                     placeholder="https://example.com" autocomplete="off">
+                     placeholder="https://example.com" autocomplete="off"
+                     onpaste="setTimeout(()=>_onTargetPaste('exploitTarget'),0)">
               <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('exploitTarget')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
             </div>
             <div class="url-list-panel d-none" id="exploitTarget-list">
@@ -439,6 +467,131 @@
       </div>
     </div>
 
+    <!-- ── Tab: Auto Pentest ── -->
+    <div id="tab-auto" class="tab-pane">
+      <div class="panel-card exploit-warning-card">
+        <div class="panel-body py-2 px-3">
+          <i class="bi bi-shield-exclamation me-1 text-warning"></i>
+          <span class="small text-warning fw-semibold">Authorized penetration testing only.</span>
+          <span class="small text-muted ms-1">Runs all tools in sequence and generates a full report.</span>
+        </div>
+      </div>
+      <div class="panel-card mt-2">
+        <div class="panel-header"><i class="bi bi-rocket-takeoff me-2"></i>Full Auto Pentest</div>
+        <div class="panel-body">
+          <div class="mb-2">
+            <label class="form-label">Target URL</label>
+            <div class="input-group">
+              <span class="input-group-text"><i class="bi bi-globe2"></i></span>
+              <input id="autoTarget" type="text" class="form-control fc-dark"
+                     placeholder="https://example.com" autocomplete="off">
+            </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label">WPScan API Token <span class="text-muted small">(optional)</span></label>
+            <input id="autoApiToken" type="text" class="form-control fc-dark"
+                   placeholder="WPScan API token for vuln data" autocomplete="off"
+                   onchange="if(this.value.trim()){localStorage.setItem('wpscan_api_token',this.value.trim());if($('apiToken'))$('apiToken').value=this.value.trim();}">
+          </div>
+          <div class="mb-2">
+            <label class="form-label">WPScan Mode</label>
+            <select id="autoWpscanMode" class="form-select fc-dark">
+              {% for mid, m in modes.items() %}
+              <option value="{{ mid }}" {% if mid == 'full' %}selected{% endif %}>{{ m.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="mb-2">
+            <div class="form-check form-switch">
+              <input class="form-check-input" type="checkbox" id="autoDoBf" checked>
+              <label class="form-check-label" for="autoDoBf">Run BruteForce <span class="text-muted small">(auto-detects users from WPScan)</span></label>
+            </div>
+          </div>
+          <div id="autoBfOptions">
+            <div class="mb-2">
+              <label class="form-label">Wordlist path <span class="text-muted small">(default: rockyou.txt)</span></label>
+              <input id="autoBfWordlist" type="text" class="form-control fc-dark"
+                     placeholder="/usr/share/wordlists/rockyou.txt" autocomplete="off">
+            </div>
+            <div class="mb-2">
+              <label class="form-label">Custom usernames <span class="text-muted small">(optional, comma separated)</span></label>
+              <input id="autoBfUsernames" type="text" class="form-control fc-dark"
+                     placeholder="admin,editor (auto if empty)" autocomplete="off">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Proxy <span class="text-muted small">(optional)</span></label>
+            <input id="autoProxy" type="text" class="form-control fc-dark"
+                   placeholder="http://127.0.0.1:8080" autocomplete="off">
+          </div>
+          <div class="d-flex gap-2 mb-3">
+            <button class="btn btn-auto-start flex-fill" id="autoStartBtn" onclick="startAutoScan()">
+              <i class="bi bi-rocket-takeoff me-1"></i> Start Full Pentest
+            </button>
+            <button class="btn btn-outline-danger d-none" id="autoStopBtn" onclick="stopAutoScan()">
+              <i class="bi bi-stop-fill"></i>
+            </button>
+          </div>
+
+          <!-- Phase progress -->
+          <div id="autoProgress" class="d-none auto-progress">
+            <div class="auto-phase" id="aphase-wpscan">
+              <span class="aph-icon" id="aphicon-wpscan"><i class="bi bi-circle text-muted"></i></span>
+              <span class="aph-label">WPScan</span>
+              <span class="aph-msg" id="aphmsg-wpscan"></span>
+            </div>
+            <div class="auto-phase" id="aphase-wp_tools">
+              <span class="aph-icon" id="aphicon-wp_tools"><i class="bi bi-circle text-muted"></i></span>
+              <span class="aph-label">WP Tools Audit</span>
+              <span class="aph-msg" id="aphmsg-wp_tools"></span>
+            </div>
+            <div class="auto-phase" id="aphase-exploit">
+              <span class="aph-icon" id="aphicon-exploit"><i class="bi bi-circle text-muted"></i></span>
+              <span class="aph-label">Exploit Engine</span>
+              <span class="aph-msg" id="aphmsg-exploit"></span>
+            </div>
+            <div class="auto-phase" id="aphase-bruteforce">
+              <span class="aph-icon" id="aphicon-bruteforce"><i class="bi bi-circle text-muted"></i></span>
+              <span class="aph-label">BruteForce</span>
+              <span class="aph-msg" id="aphmsg-bruteforce"></span>
+            </div>
+          </div>
+
+          <!-- Live terminal for auto pentest output -->
+          <div id="autoTerminalWrap" class="d-none mt-3">
+            <div class="auto-term-header">
+              <i class="bi bi-terminal me-1"></i>Live Output
+              <span id="autoLineCount" class="text-muted small ms-2">0 lines</span>
+              <button class="btn btn-xs btn-outline-secondary ms-auto" onclick="clearAutoTerminal()" title="Clear">
+                <i class="bi bi-trash"></i>
+              </button>
+            </div>
+            <div id="autoTerminal" class="auto-terminal"></div>
+          </div>
+
+          <!-- Report buttons (visible after completion) -->
+          <div id="autoReportBtns" class="d-none mt-3">
+            <div class="panel-header mb-2"><i class="bi bi-file-earmark-bar-graph me-2"></i>Full Assessment Report</div>
+            <div class="d-flex gap-2">
+              <a id="autoHtmlBtn" href="/api/reports/full/html" target="_blank"
+                 class="btn btn-report flex-fill">
+                <i class="bi bi-filetype-html me-1"></i>
+                <span>HTML Report</span>
+                <div class="btn-report-sub">Interactive report</div>
+              </a>
+              <a id="autoPdfBtn" href="/api/reports/full/pdf" target="_blank"
+                 class="btn btn-report flex-fill">
+                <i class="bi bi-filetype-pdf me-1"></i>
+                <span>PDF Report</span>
+                <div class="btn-report-sub">Printable report</div>
+              </a>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
     <!-- ── Tab: WP Tools ── -->
     <div id="tab-wp" class="tab-pane">
       <div class="panel-card">
@@ -452,7 +605,8 @@
             <div class="input-group">
               <span class="input-group-text"><i class="bi bi-globe2"></i></span>
               <input id="wpTarget" type="text" class="form-control fc-dark"
-                     placeholder="https://example.com" autocomplete="off">
+                     placeholder="https://example.com" autocomplete="off"
+                     onpaste="setTimeout(()=>_onTargetPaste('wpTarget'),0)">
               <button class="btn btn-outline-secondary url-list-toggle-btn" onclick="toggleUrlList('wpTarget')" title="Több URL / URL lista betöltése"><i class="bi bi-list-ul"></i></button>
             </div>
             <div class="url-list-panel d-none" id="wpTarget-list">
@@ -467,36 +621,52 @@
               </div>
             </div>
           </div>
-          <div class="wp-tool-grid mb-3">
-            <button class="wp-tool-btn" onclick="runWpTool('rest_users')" id="wpBtn-rest_users">
-              <i class="bi bi-people-fill"></i><span>REST API Users</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('xmlrpc')" id="wpBtn-xmlrpc">
-              <i class="bi bi-code-slash"></i><span>XML-RPC Test</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('hardening')" id="wpBtn-hardening">
-              <i class="bi bi-shield-lock"></i><span>Hardening Audit</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('backup')" id="wpBtn-backup">
-              <i class="bi bi-file-zip"></i><span>Backup Finder</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('headers')" id="wpBtn-headers">
-              <i class="bi bi-ui-checks"></i><span>Security Headers</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('recon')" id="wpBtn-recon">
-              <i class="bi bi-diagram-3"></i><span>Sitemap / Recon</span>
-            </button>
-            <button class="wp-tool-btn" onclick="runWpTool('login_finder')" id="wpBtn-login_finder" style="grid-column:1/-1">
-              <i class="bi bi-door-open"></i><span>Login Page Finder</span>
-            </button>
-          </div>
-          <div class="d-flex gap-2">
+          <!-- Run All — primary action -->
+          <div class="d-flex gap-2 mb-3">
             <button class="btn btn-start flex-fill" id="wpRunAllBtn" onclick="runAllWpTools()">
               <i class="bi bi-play-circle-fill me-1"></i> Run All Tools
             </button>
             <button class="btn btn-outline-danger d-none" id="wpStopBtn" onclick="stopWpJob()">
               <i class="bi bi-stop-fill"></i>
             </button>
+          </div>
+
+          <!-- Individual tools — collapsible -->
+          <div>
+            <button class="btn btn-xs btn-outline-secondary w-100 d-flex justify-content-between align-items-center"
+                    type="button" data-bs-toggle="collapse" data-bs-target="#wpToolsCollapse"
+                    aria-expanded="false" style="font-size:.75rem;padding:.3rem .7rem;">
+              <span><i class="bi bi-grid me-1"></i>Individual Tools</span>
+              <i class="bi bi-chevron-down"></i>
+            </button>
+            <div class="collapse" id="wpToolsCollapse">
+              <div class="wp-tool-grid mt-2">
+                <button class="wp-tool-btn" onclick="runWpTool('rest_users')" id="wpBtn-rest_users">
+                  <i class="bi bi-people-fill"></i><span>REST API Users</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('xmlrpc')" id="wpBtn-xmlrpc">
+                  <i class="bi bi-code-slash"></i><span>XML-RPC Test</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('hardening')" id="wpBtn-hardening">
+                  <i class="bi bi-shield-lock"></i><span>Hardening Audit</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('backup')" id="wpBtn-backup">
+                  <i class="bi bi-file-zip"></i><span>Backup Finder</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('headers')" id="wpBtn-headers">
+                  <i class="bi bi-ui-checks"></i><span>Security Headers</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('cookies')" id="wpBtn-cookies">
+                  <i class="bi bi-cookie"></i><span>Cookie Security</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('recon')" id="wpBtn-recon">
+                  <i class="bi bi-diagram-3"></i><span>Sitemap / Recon</span>
+                </button>
+                <button class="wp-tool-btn" onclick="runWpTool('login_finder')" id="wpBtn-login_finder" style="grid-column:1/-1">
+                  <i class="bi bi-door-open"></i><span>Login Page Finder</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -552,26 +722,62 @@
       </div>
     </div>
 
-    <!-- Charts -->
+    <!-- Scan Summary Dashboard -->
     <div id="chartCard" class="panel-card mt-2 d-none">
-      <div class="panel-header"><i class="bi bi-bar-chart-line me-2"></i>Vulnerability Dashboard</div>
-      <div class="panel-body chart-grid">
-        <div class="chart-box">
-          <div class="chart-title">By Component</div>
-          <canvas id="chartComponents" width="160" height="160"></canvas>
+      <div class="panel-header"><i class="bi bi-bar-chart-line me-2"></i>Scan Summary</div>
+      <div class="panel-body p-0">
+        <!-- Stat row -->
+        <div class="vd-stats">
+          <div class="vd-stat-item">
+            <div class="vd-stat-main">
+              <span id="vd-version" style="font-weight:700;font-size:.9rem;">–</span>
+              <span id="vd-version-badge" class="vd-badge"></span>
+            </div>
+            <div class="vd-stat-lbl">WP Version</div>
+          </div>
+          <div class="vd-sep"></div>
+          <div class="vd-stat-item">
+            <div class="vd-stat-main"><span id="vd-vulns" class="vd-big">0</span></div>
+            <div class="vd-stat-lbl">Total Vulns</div>
+          </div>
+          <div class="vd-sep"></div>
+          <div class="vd-stat-item">
+            <div class="vd-stat-main"><span id="vd-plugins" class="vd-big">0</span></div>
+            <div class="vd-stat-lbl">Plugins</div>
+          </div>
+          <div class="vd-sep"></div>
+          <div class="vd-stat-item">
+            <div class="vd-stat-main"><span id="vd-themes" class="vd-big">0</span></div>
+            <div class="vd-stat-lbl">Themes</div>
+          </div>
+          <div class="vd-sep"></div>
+          <div class="vd-stat-item">
+            <div class="vd-stat-main"><span id="vd-users" class="vd-big">0</span></div>
+            <div class="vd-stat-lbl">Users Found</div>
+          </div>
+          <div class="vd-sep"></div>
+          <div class="vd-stat-item">
+            <div class="vd-stat-main"><span id="vd-interesting" class="vd-big">0</span></div>
+            <div class="vd-stat-lbl">Findings</div>
+          </div>
         </div>
-        <div class="chart-box">
-          <div class="chart-title">Plugin Status</div>
-          <canvas id="chartPlugins" width="160" height="160"></canvas>
-        </div>
-        <div class="chart-box">
-          <div class="chart-title">Theme Status</div>
-          <canvas id="chartThemes" width="160" height="160"></canvas>
-        </div>
-        <div class="chart-box chart-stats">
-          <div class="cstat"><span id="cstatVulns" class="cstat-val">0</span><span class="cstat-lbl">Total Vulns</span></div>
-          <div class="cstat"><span id="cstatVersion" class="cstat-val" style="font-size:1rem">–</span><span class="cstat-lbl">WP Version</span></div>
-          <div class="cstat"><span id="cstatUsers" class="cstat-val">0</span><span class="cstat-lbl">Users Found</span></div>
+        <!-- Vuln breakdown bars -->
+        <div class="vd-breakdown" id="vd-breakdown">
+          <div class="vd-br-row">
+            <span class="vd-br-lbl">Core</span>
+            <div class="vd-br-track"><div class="vd-br-fill" id="vd-bar-core" style="width:0%"></div></div>
+            <span class="vd-br-num" id="vd-num-core">0</span>
+          </div>
+          <div class="vd-br-row">
+            <span class="vd-br-lbl">Plugins</span>
+            <div class="vd-br-track"><div class="vd-br-fill" id="vd-bar-plugins" style="width:0%"></div></div>
+            <span class="vd-br-num" id="vd-num-plugins">0</span>
+          </div>
+          <div class="vd-br-row">
+            <span class="vd-br-lbl">Themes</span>
+            <div class="vd-br-track"><div class="vd-br-fill vd-br-fill-blue" id="vd-bar-themes" style="width:0%"></div></div>
+            <span class="vd-br-num" id="vd-num-themes">0</span>
+          </div>
         </div>
       </div>
     </div>
@@ -657,9 +863,14 @@
       <div id="wpResults" class="wp-results"></div>
       <div class="wp-report-bar" id="wpReportBar" style="display:none">
         <span class="text-muted small"><i class="bi bi-file-earmark-check me-1"></i>Tools scan complete</span>
-        <button class="btn btn-xs btn-outline-primary" id="wpPdfBtn" onclick="downloadWpPdf()">
-          <i class="bi bi-filetype-pdf me-1"></i>Full Report PDF
-        </button>
+        <div class="d-flex gap-2">
+          <button class="btn btn-xs btn-outline-success" id="wpHtmlBtn" onclick="downloadWpHtml()">
+            <i class="bi bi-filetype-html me-1"></i>HTML Report
+          </button>
+          <button class="btn btn-xs btn-outline-primary" id="wpPdfBtn" onclick="downloadWpPdf()">
+            <i class="bi bi-filetype-pdf me-1"></i>PDF Report
+          </button>
+        </div>
       </div>
     </div>
 

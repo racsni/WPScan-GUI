@@ -1,9 +1,10 @@
 "use strict";
 
 // ── State ────────────────────────────────────────────────────────────────────
-let _activeScanId = null;
-let _activeBfId   = null;
-let _activeMode   = "quick";
+let _activeScanId  = null;
+let _activeBfId    = null;
+let _activeAutoId  = null;
+let _activeMode    = "quick";
 let _autoScroll   = true;
 let _lineCount    = 0;
 let _diffSel      = [];        // up to 2 scan IDs for compare
@@ -24,6 +25,13 @@ socket.on("connect", () => {
   setBadge("connBadge", "connected", "● Connected");
   loadHistory();
   loadScheduleJobs();
+  // Restore auto pentest state after reconnect
+  if (_activeAutoId) {
+    fetch(`/api/auto/${_activeAutoId}/status`)
+      .then(r => r.json())
+      .then(d => { if (!d.error) _restoreAutoPhases(d); })
+      .catch(() => {});
+  }
 });
 socket.on("disconnect", () => setBadge("connBadge", "disconnected", "● Disconnected"));
 
@@ -89,9 +97,10 @@ socket.on("batch_done", ({ total }) => {
 socket.on("bf_line", ({ id, line }) => {
   if (id !== _activeBfId) return;
   const term = $("bfTerminal");
+  const clean = (line || "").replace(/\r/g, "");
   const sp = document.createElement("span");
-  sp.className = "tl" + _lineClass(line);
-  sp.textContent = line;
+  sp.className = "tl" + _lineClass(clean);
+  sp.textContent = clean;
   term.appendChild(sp);
   term.scrollTop = term.scrollHeight;
 });
@@ -136,7 +145,61 @@ socket.on("update_done", ({ exit_code, error }) => {
   }
 });
 
+socket.on("auto_progress", ({ id, phase, status, msg }) => {
+  if (id !== _activeAutoId) return;
+  const phaseEl = $("aphase-" + phase);
+  const iconEl  = $("aphicon-" + phase);
+  const msgEl   = $("aphmsg-" + phase);
+  if (!phaseEl) return;
+  phaseEl.className = "auto-phase aph-" + status;
+  if (msgEl) msgEl.textContent = msg || "";
+  const icons = {
+    pending: '<i class="bi bi-circle text-muted"></i>',
+    running: '<span class="spinner-border spinner-border-sm" style="width:.9rem;height:.9rem;border-width:2px;color:var(--accent)"></span>',
+    done:    '<i class="bi bi-check-circle-fill" style="color:var(--green)"></i>',
+    skipped: '<i class="bi bi-dash-circle" style="color:var(--muted)"></i>',
+    stopped: '<i class="bi bi-stop-circle" style="color:var(--yellow)"></i>',
+    error:   '<i class="bi bi-x-circle-fill" style="color:var(--red)"></i>',
+  };
+  if (iconEl) iconEl.innerHTML = icons[status] || icons.pending;
+});
+
+socket.on("auto_line", ({ id, line }) => {
+  if (id !== _activeAutoId) return;
+  const term = $("autoTerminal");
+  if (!term) return;
+  const clean = (line || "").replace(/\r/g, "");
+  const sp = document.createElement("span");
+  sp.className = "tl" + _lineClass(clean);
+  sp.textContent = clean || "";
+  if (!clean) sp.className = "tl tl-blank";
+  term.appendChild(sp);
+  term.scrollTop = term.scrollHeight;
+  const cnt = $("autoLineCount");
+  if (cnt) cnt.textContent = term.children.length + " lines";
+});
+
+socket.on("auto_done", ({ id, status }) => {
+  if (id !== _activeAutoId) return;
+  show("autoStopBtn", false);
+  const btn = $("autoStartBtn");
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-rocket-takeoff me-1"></i> Start Full Pentest'; }
+  if (status === "done") {
+    show("autoReportBtns", true);
+    toast("Full Pentest complete — reports ready", "success");
+  } else if (status === "stopped") {
+    toast("Auto Pentest stopped", "warning");
+  } else if (status === "error") {
+    toast("Auto Pentest error", "danger");
+  }
+  loadHistory();
+});
+
 // ── Scan control ─────────────────────────────────────────────────────────────
+function _genScanId() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
 function startScan() {
   const urls = getTargetUrls("targetUrl");
   if (!urls.length) { toast("Adj meg legalább egy target URL-t", "danger"); return; }
@@ -161,28 +224,52 @@ function startScan() {
   clearTerminal();
   show("chartCard", false);
   show("progressWrap", false);
-  $("progressBar").style.width = "0%";
-  $("progressBar").classList.add("progress-bar-animated", "progress-bar-striped");
+  const pb = $("progressBar");
+  if (pb) { pb.style.width = "0%"; pb.classList.add("progress-bar-animated", "progress-bar-striped"); }
+
+  // Generate ID client-side so _activeScanId is set BEFORE the fetch,
+  // ensuring no scan_line events are missed due to the HTTP round-trip delay.
+  const scanId = _genScanId();
+  _activeScanId = scanId;
+  setStartBtn(true);
+  show("stopBtn", true);
+  show("reportCard", false);
+  setStatusBadge("starting");
+  const smeta = $("scanMeta");
+  if (smeta) smeta.textContent = `${target}  [${_activeMode}]`;
+  appendLine(`[*] Target: ${target}`);
+  appendLine(`[*] Mode:   ${_activeMode}`);
+  appendLine("");
 
   fetch("/api/scan/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target, mode: _activeMode, api_token: apiToken, opts }),
+    body: JSON.stringify({ target, mode: _activeMode, api_token: apiToken, opts, scan_id: scanId }),
   })
   .then(r => r.json())
   .then(data => {
-    if (data.error) { toast(data.error, "danger"); return; }
-    _activeScanId = data.id;
-    setStartBtn(true);
-    show("stopBtn", true);
-    show("reportCard", false);
+    if (data.error) {
+      toast(data.error, "danger");
+      _activeScanId = null;
+      setStartBtn(false);
+      show("stopBtn", false);
+      setStatusBadge("error");
+      return;
+    }
+    // Server may have assigned a different ID; sync if so
+    if (data.id !== scanId) {
+      _activeScanId = data.id;
+      appendLine(`[*] Scan ID: ${data.id}`);
+    }
     setStatusBadge("running");
-    $("scanMeta").textContent = `${data.target}  [${data.mode}]`;
-    appendLine(`[*] Scan ID: ${data.id}`);
-    appendLine("");
     loadHistory();
   })
-  .catch(e => toast("Error: " + e.message, "danger"));
+  .catch(e => {
+    toast("Error: " + e.message, "danger");
+    _activeScanId = null;
+    setStartBtn(false);
+    show("stopBtn", false);
+  });
 }
 
 function stopScan() {
@@ -216,14 +303,17 @@ function appendLine(raw) {
   const welcome = term.querySelector(".term-welcome");
   if (welcome) welcome.remove();
 
-  if (raw === "") {
+  // Strip stray \r characters left from CRLF
+  const line = (raw || "").replace(/\r/g, "");
+
+  if (!line) {
     const br = document.createElement("span");
     br.className = "tl tl-blank";
     term.appendChild(br);
   } else {
     const sp = document.createElement("span");
-    sp.className = "tl" + _lineClass(raw);
-    sp.textContent = raw;
+    sp.className = "tl" + _lineClass(line);
+    sp.textContent = line;
     term.appendChild(sp);
   }
 
@@ -236,6 +326,13 @@ function clearTerminal() {
   $("terminal").innerHTML = "";
   _lineCount = 0;
   $("lineCount").textContent = "0 lines";
+}
+
+function clearAutoTerminal() {
+  const t = $("autoTerminal");
+  if (t) t.innerHTML = "";
+  const c = $("autoLineCount");
+  if (c) c.textContent = "0 lines";
 }
 
 function copyOutput() {
@@ -255,63 +352,48 @@ function toggleAutoScroll() {
 function renderCharts(data) {
   show("chartCard", true);
 
-  const chartOpts = (title) => ({
-    responsive: false,
-    plugins: {
-      legend: { labels: { color: "#c9d1d9", font: { size: 10 }, boxWidth: 12 } },
-      tooltip: { bodyColor: "#c9d1d9", backgroundColor: "#21262d" },
-    },
-  });
+  // WP Version + status badge
+  const ver    = data.wp_version || "Unknown";
+  const status = data.wp_status  || "unknown";
+  const vdVer  = $("vd-version");
+  if (vdVer) vdVer.textContent = ver;
+  const vdBadge = $("vd-version-badge");
+  if (vdBadge) {
+    const badgeMap = {
+      insecure: ["INSECURE", "var(--red)"],
+      outdated: ["OUTDATED", "var(--yellow)"],
+      latest:   ["LATEST",   "var(--green)"],
+    };
+    const [lbl, clr] = badgeMap[status] || ["UNKNOWN", "var(--muted)"];
+    vdBadge.textContent     = lbl;
+    vdBadge.style.color     = clr;
+    vdBadge.style.borderColor = clr;
+  }
 
-  const bg = (alpha) => [`rgba(218,54,51,${alpha})`, `rgba(63,185,80,${alpha})`, `rgba(88,166,255,${alpha})`];
+  // Numeric stats
+  const vc = data.total_vulns || 0;
+  const vdVulns = $("vd-vulns");
+  if (vdVulns) { vdVulns.textContent = vc; vdVulns.style.color = vc > 0 ? "var(--red)" : "var(--green)"; }
 
-  // Components chart
-  const ctx1 = $("chartComponents").getContext("2d");
-  if (_chartComp) _chartComp.destroy();
-  _chartComp = new Chart(ctx1, {
-    type: "doughnut",
-    data: {
-      labels: ["Core", "Plugins", "Themes"],
-      datasets: [{ data: data.vuln_components, backgroundColor: bg(0.8), borderColor: bg(1), borderWidth: 1 }],
-    },
-    options: { ...chartOpts(), cutout: "60%" },
-  });
+  const pc = data.plugin_count ?? ((data.plugin_status?.[0] ?? 0) + (data.plugin_status?.[1] ?? 0));
+  const tc = data.theme_count  ?? ((data.theme_status?.[0]  ?? 0) + (data.theme_status?.[1]  ?? 0));
+  const el = $("vd-plugins");  if (el) el.textContent = pc;
+  const el2 = $("vd-themes"); if (el2) el2.textContent = tc;
+  const el3 = $("vd-users");  if (el3) el3.textContent = data.users ?? 0;
+  const el4 = $("vd-interesting"); if (el4) el4.textContent = data.interesting_count ?? 0;
 
-  // Plugin status
-  const ctx2 = $("chartPlugins").getContext("2d");
-  if (_chartPlug) _chartPlug.destroy();
-  _chartPlug = new Chart(ctx2, {
-    type: "doughnut",
-    data: {
-      labels: ["Vulnerable", "Clean"],
-      datasets: [{ data: data.plugin_status,
-        backgroundColor: [CHART_COLORS.red, CHART_COLORS.green],
-        borderColor: ["#da3633", "#3fb950"], borderWidth: 1 }],
-    },
-    options: { ...chartOpts(), cutout: "60%" },
-  });
+  // Breakdown bars
+  const [cCore, cPlugins, cThemes] = data.vuln_components || [0, 0, 0];
+  const maxC = Math.max(cCore, cPlugins, cThemes, 1);
 
-  // Theme status
-  const ctx3 = $("chartThemes").getContext("2d");
-  if (_chartTheme) _chartTheme.destroy();
-  _chartTheme = new Chart(ctx3, {
-    type: "doughnut",
-    data: {
-      labels: ["Vulnerable", "Clean"],
-      datasets: [{ data: data.theme_status,
-        backgroundColor: [CHART_COLORS.red, CHART_COLORS.cyan],
-        borderColor: ["#da3633", "#76e3ea"], borderWidth: 1 }],
-    },
-    options: { ...chartOpts(), cutout: "60%" },
-  });
-
-  // Stats
-  const vc = data.total_vulns;
-  const el = $("cstatVulns");
-  el.textContent = vc;
-  el.style.color = vc > 0 ? CHART_COLORS.red : CHART_COLORS.green;
-  $("cstatVersion").textContent = data.wp_version || "–";
-  $("cstatUsers").textContent   = data.users;
+  const setBar = (barId, numId, val) => {
+    const bar = $(barId); const num = $(numId);
+    if (bar) bar.style.width = Math.round((val / maxC) * 100) + "%";
+    if (num) { num.textContent = val; num.style.color = val > 0 ? "var(--red)" : "var(--muted)"; }
+  };
+  setBar("vd-bar-core",    "vd-num-core",    cCore);
+  setBar("vd-bar-plugins", "vd-num-plugins", cPlugins);
+  setBar("vd-bar-themes",  "vd-num-themes",  cThemes);
 }
 
 // ── History ──────────────────────────────────────────────────────────────────
@@ -320,33 +402,58 @@ function loadHistory() {
 }
 
 function renderHistory(items) {
-  _populateExploitScanSel(items);
+  _populateExploitScanSel(items.filter(i => i.type === "wpscan"));
   const el = $("historyList");
   if (!items.length) { el.innerHTML = '<div class="history-empty">No scans yet</div>'; return; }
 
-  el.innerHTML = items.map(item => {
-    const t    = item.target.replace(/^https?:\/\//, "");
-    const time = item.started_at ? item.started_at.slice(11, 19) : "";
-    const isSelA = _diffSel[0] === item.id;
-    const isSelB = _diffSel[1] === item.id;
-    const selClass = isSelA ? " diff-sel-a" : isSelB ? " diff-sel-b" : "";
-    const selMark  = isSelA ? " [A]" : isSelB ? " [B]" : "";
+  const TYPE_LABEL = { wpscan:"WPScan", wp_tools:"WP Tools", exploit:"Exploit", bruteforce:"BruteForce" };
+  const TYPE_COLOR = { wpscan:"#58a6ff", wp_tools:"#79c0ff", exploit:"#da3633", bruteforce:"#d29922" };
 
-    const repBtns = item.reports_ready
-      ? `<div class="hi-reports">
-           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','json')">JSON</button>
-           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','html')">HTML</button>
-           <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','pdf')">PDF</button>
-           <button class="hi-rep-btn hi-rep-diff" onclick="event.stopPropagation();selectForDiff('${item.id}')">⇄ Compare</button>
-         </div>`
-      : "";
+  el.innerHTML = items.map(item => {
+    const tgt  = (item.target || (item.targets||[]).join(", ") || "—").replace(/^https?:\/\//, "");
+    const time = item.started_at ? item.started_at.slice(11, 19) : "";
+    const isSelA  = _diffSel[0] === item.id;
+    const isSelB  = _diffSel[1] === item.id;
+    const selCls  = isSelA ? " diff-sel-a" : isSelB ? " diff-sel-b" : "";
+    const selMark = isSelA ? " [A]" : isSelB ? " [B]" : "";
+    const tc      = TYPE_COLOR[item.type] || "#8b949e";
+    const tl      = TYPE_LABEL[item.type] || item.type;
+
+    let repBtns = "";
+    if (item.type === "wpscan" && item.reports_ready) {
+      repBtns = `<div class="hi-reports">
+        <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','json')">JSON</button>
+        <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','html')">HTML</button>
+        <button class="hi-rep-btn" onclick="event.stopPropagation();histDl('${item.id}','pdf')">PDF</button>
+        <button class="hi-rep-btn hi-rep-diff" onclick="event.stopPropagation();selectForDiff('${item.id}')">⇄ Compare</button>
+      </div>`;
+    } else if (item.type === "exploit" && item.status === "done") {
+      repBtns = `<div class="hi-reports">
+        <button class="hi-rep-btn" onclick="event.stopPropagation();window.open('/api/exploit/${item.id}/html','_blank')">HTML</button>
+        <button class="hi-rep-btn" onclick="event.stopPropagation();window.open('/api/exploit/${item.id}/pdf','_blank')">PDF</button>
+      </div>`;
+    } else if (item.type === "wp_tools" && item.status === "done") {
+      repBtns = `<div class="hi-reports">
+        <button class="hi-rep-btn" onclick="event.stopPropagation();window.open('/api/wp/report/${item.id}/html','_blank')">HTML</button>
+        <button class="hi-rep-btn" onclick="event.stopPropagation();window.open('/api/wp/report/${item.id}/pdf','_blank')">PDF</button>
+      </div>`;
+    }
+
+    let extraBadge = "";
+    if (item.type === "exploit" && item.confirmed > 0)
+      extraBadge = `<span class="hi-badge" style="color:#f85149;">${item.confirmed} confirmed</span>`;
+    if (item.type === "bruteforce" && item.credentials_found > 0)
+      extraBadge = `<span class="hi-badge" style="color:#f85149;">${item.credentials_found} cred(s)</span>`;
+
     return `
-      <div class="history-item${selClass}" onclick="restoreFromHistory('${item.id}')">
-        <div class="hi-target">${t}${selMark}</div>
+      <div class="history-item${selCls}" onclick="restoreFromHistory('${item.id}')">
+        <div class="hi-target">${tgt}${selMark}</div>
         <div class="hi-meta">
           <span class="hi-dot ${item.status}"></span>
-          <span class="hi-mode">${item.mode_label}</span>
+          <span class="hi-type-badge" style="color:${tc};border-color:${tc};">${tl}</span>
+          <span class="hi-mode">${item.mode_label || ""}</span>
           <span class="hi-time">${time}</span>
+          ${extraBadge}
         </div>
         ${repBtns}
       </div>`;
@@ -623,14 +730,27 @@ document.addEventListener("DOMContentLoaded", () => {
 const TOKEN_KEY = "wpscan_api_token";
 const PROXY_KEY = "wpscan_proxy";
 
+function _syncTokenFields(val) {
+  const ids = ["apiToken", "autoApiToken"];
+  ids.forEach(id => { const el = $(id); if (el && !el.value.trim()) el.value = val; });
+}
+
 function loadToken() {
   const saved = localStorage.getItem(TOKEN_KEY) || "";
-  if (saved) { $("apiToken").value = saved; _updateTokenUI(true); fetchQuota(saved); }
+  if (saved) {
+    const main = $("apiToken");
+    if (main) main.value = saved;
+    const auto = $("autoApiToken");
+    if (auto && !auto.value.trim()) auto.value = saved;
+    _updateTokenUI(true);
+    fetchQuota(saved);
+  }
 }
 function saveToken() {
   const val = $("apiToken").value.trim();
   if (val) {
     localStorage.setItem(TOKEN_KEY, val);
+    _syncTokenFields(val);
     _updateTokenUI(true);
     toast("API token saved", "success");
     fetchQuota(val);
@@ -671,7 +791,7 @@ function loadProxy() {
 }
 function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
-  $("apiToken").value = "";
+  ["apiToken", "autoApiToken"].forEach(id => { const el = $(id); if (el) el.value = ""; });
   _updateTokenUI(false);
   toast("API token cleared", "secondary");
 }
@@ -698,9 +818,10 @@ socket.on("exploit_line", ({ id, line }) => {
   if (id !== _activeExploitId) return;
   const term = $("exploitTerminal");
   if (!term) return;
+  const clean = (line || "").replace(/\r/g, "");
   const sp = document.createElement("span");
-  sp.className = "tl" + _lineClass(line);
-  sp.textContent = line;
+  sp.className = "tl" + _lineClass(clean);
+  sp.textContent = clean;
   term.appendChild(sp);
   term.scrollTop = term.scrollHeight;
 });
@@ -1000,9 +1121,10 @@ socket.on("wp_line", ({ id, line }) => {
   if (id !== _activeWpJobId) return;
   const term = $("wpTerminal");
   if (!term) return;
+  const clean = (line || "").replace(/\r/g, "");
   const sp = document.createElement("span");
-  sp.className = "tl" + _lineClass(line);
-  sp.textContent = line;
+  sp.className = "tl" + _lineClass(clean);
+  sp.textContent = clean;
   term.appendChild(sp);
   term.scrollTop = term.scrollHeight;
 });
@@ -1043,6 +1165,13 @@ function _wpSetRunning(running) {
     badge.className = `badge badge-status ${running ? "running" : "idle"}`;
     badge.textContent = running ? "● Running" : "● Idle";
   }
+}
+
+function downloadWpHtml() {
+  const bar = $("wpReportBar");
+  const jid = bar?.dataset.jobId || _activeWpJobId;
+  if (!jid) return;
+  window.open(`/api/wp/report/${jid}/html`, "_blank");
 }
 
 function downloadWpPdf() {
@@ -1273,12 +1402,54 @@ function toggleUrlList(id) {
   } else {
     panel.classList.remove("d-none");
     if (btn) btn.classList.add("active");
-    // Copy single input value as first line
+    // Copy single input value into textarea, splitting on whitespace if multiple URLs
     const singleVal = $(id)?.value?.trim();
     const ta = $(id + "-ta");
-    if (ta && singleVal && !ta.value.trim()) ta.value = singleVal;
+    if (ta && singleVal && !ta.value.trim()) {
+      const parts = singleVal.split(/[\s,;]+/).filter(Boolean);
+      ta.value = _normalizeUrls(parts).join("\n");
+    }
     urlListUpdate(id);
   }
+}
+
+function _onTargetPaste(id) {
+  const input = $(id);
+  if (!input) return;
+  const raw = input.value.trim();
+  const parts = raw.split(/[\s,;\n\r]+/).filter(Boolean);
+  const urls = _normalizeUrls(parts);
+  if (urls.length === 0) return;
+  if (urls.length === 1) {
+    // Single URL: just normalize it in place
+    input.value = urls[0];
+  } else {
+    // Multiple URLs: open the list panel and put them there
+    input.value = urls[0];
+    const panel = $(id + "-list");
+    if (panel) {
+      panel.classList.remove("d-none");
+      const btn = document.querySelector(`[onclick="toggleUrlList('${id}')"]`);
+      if (btn) btn.classList.add("active");
+      const ta = $(id + "-ta");
+      if (ta) { ta.value = urls.join("\n"); urlListUpdate(id); }
+      show(id + "-count", true);
+    }
+    toast(`${urls.length} URL felismerve — lista módba váltva`, "info");
+  }
+}
+
+function _normalizeUrls(lines) {
+  return lines
+    .map(u => u.trim().replace(/[,;]+$/, ""))
+    .filter(Boolean)
+    .map(u => {
+      if (/^https?:\/\//i.test(u)) return u;
+      // Accept bare domains, IPs, or anything with a dot/colon (port)
+      if (/^[a-zA-Z0-9]/.test(u)) return "https://" + u;
+      return null;
+    })
+    .filter(Boolean);
 }
 
 function getTargetUrls(id) {
@@ -1287,12 +1458,13 @@ function getTargetUrls(id) {
   if (listMode) {
     const ta = $(id + "-ta");
     if (!ta) return [];
-    return ta.value.split("\n")
-      .map(u => u.trim())
-      .filter(u => u.startsWith("http://") || u.startsWith("https://"));
+    return _normalizeUrls(ta.value.split("\n"));
   }
-  const val = $(id)?.value?.trim();
-  return val ? [val] : [];
+  const val = $(id)?.value?.trim() || "";
+  if (!val) return [];
+  // If the pasted value contains multiple URLs (whitespace/newline separated), split them
+  const parts = val.split(/[\s,;]+/).filter(Boolean);
+  return _normalizeUrls(parts);
 }
 
 function urlListUpdate(id) {
@@ -1300,7 +1472,7 @@ function urlListUpdate(id) {
   const countEl = $(id + "-ta-count");
   const badge   = $(id + "-count");
   if (!ta) return;
-  const urls = ta.value.split("\n").filter(u => u.trim().startsWith("http"));
+  const urls = _normalizeUrls(ta.value.split("\n"));
   const n = urls.length;
   if (countEl) countEl.textContent = n + " URL";
   if (badge)   { badge.textContent = n + " URL"; badge.classList.toggle("d-none", n < 2); }
@@ -1363,4 +1535,94 @@ function toast(msg, type = "secondary") {
   el.className = `toast align-items-center text-white border-0 bg-${type}`;
   msgEl.textContent = msg;
   bootstrap.Toast.getOrCreateInstance(el, { delay: 3000 }).show();
+}
+
+// ── Auto Pentest ──────────────────────────────────────────────────────────────
+function _restoreAutoPhases(d) {
+  const phases = d.phases || {};
+  const icons = {
+    pending: '<i class="bi bi-circle text-muted"></i>',
+    running: '<span class="spinner-border spinner-border-sm" style="width:.9rem;height:.9rem;border-width:2px;color:var(--accent)"></span>',
+    done:    '<i class="bi bi-check-circle-fill" style="color:var(--green)"></i>',
+    skipped: '<i class="bi bi-dash-circle" style="color:var(--muted)"></i>',
+    stopped: '<i class="bi bi-stop-circle" style="color:var(--yellow)"></i>',
+    error:   '<i class="bi bi-x-circle-fill" style="color:var(--red)"></i>',
+  };
+  show("autoProgress", true);
+  Object.entries(phases).forEach(([phase, info]) => {
+    const ph = $("aphase-" + phase);
+    if (ph) ph.className = "auto-phase aph-" + info.status;
+    const ic = $("aphicon-" + phase);
+    if (ic) ic.innerHTML = icons[info.status] || icons.pending;
+    const mg = $("aphmsg-" + phase);
+    if (mg) mg.textContent = info.msg || "";
+  });
+  // If completed, restore buttons and show reports
+  if (d.status === "done" || d.status === "stopped" || d.status === "error") {
+    show("autoStopBtn", false);
+    const btn = $("autoStartBtn");
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-rocket-takeoff me-1"></i> Start Full Pentest'; }
+    if (d.status === "done") show("autoReportBtns", true);
+  } else if (d.status === "running") {
+    show("autoStopBtn", true);
+    const btn = $("autoStartBtn");
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Running…'; }
+  }
+}
+
+function startAutoScan() {
+  const target = ($("autoTarget")?.value || "").trim();
+  if (!target) { toast("Target URL required", "danger"); return; }
+
+  const proxy      = ($("autoProxy")?.value || "").trim();
+  const apiToken   = ($("autoApiToken")?.value || $("apiToken")?.value || "").trim();
+  const mode       = $("autoWpscanMode")?.value || "full";
+  const doBf       = $("autoDoBf")?.checked ?? true;
+  const bfWordlist = ($("autoBfWordlist")?.value || "").trim();
+  const bfUsers    = ($("autoBfUsernames")?.value || "").trim();
+
+  const opts = {};
+  if (proxy) opts.proxy = proxy;
+
+  // Reset phase UI
+  ["wpscan","wp_tools","exploit","bruteforce"].forEach(p => {
+    const ph = $("aphase-" + p);
+    if (ph) ph.className = "auto-phase";
+    const ic = $("aphicon-" + p);
+    if (ic) ic.innerHTML = '<i class="bi bi-circle text-muted"></i>';
+    const mg = $("aphmsg-" + p);
+    if (mg) mg.textContent = "";
+  });
+  show("autoProgress", true);
+  show("autoReportBtns", false);
+  // Show and clear the live terminal
+  show("autoTerminalWrap", true);
+  clearAutoTerminal();
+
+  const btn = $("autoStartBtn");
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Running…'; }
+  show("autoStopBtn", true);
+
+  fetch("/api/auto/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      target, api_token: apiToken || null, opts,
+      wpscan_mode: mode, do_bf: doBf,
+      bf_wordlist: bfWordlist || null,
+      bf_usernames: bfUsers || null,
+    }),
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { toast(d.error, "danger"); return; }
+      _activeAutoId = d.id;
+      toast(`Auto Pentest started — ${target.replace(/^https?:\/\//, "")}`, "info");
+    })
+    .catch(e => toast("Error: " + e, "danger"));
+}
+
+function stopAutoScan() {
+  if (!_activeAutoId) return;
+  fetch(`/api/auto/${_activeAutoId}/stop`, { method: "POST" });
 }
